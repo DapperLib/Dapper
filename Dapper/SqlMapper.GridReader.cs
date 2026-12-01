@@ -191,6 +191,12 @@ namespace Dapper
             private IEnumerable<T> ReadImpl<T>(Type type, bool buffered)
             {
                 var index = OnBeforeGrid();
+                var result = ReadDeferred<T>(index, type);
+                return buffered ? result.ToList() : result;
+            }
+
+            private Func<DbDataReader, object> GetGridDeserializer(Type type, int index)
+            {
                 var typedIdentity = Identity.ForGrid(type, index);
                 CacheInfo cache = GetCacheInfo(typedIdentity, null, addToCache);
                 var deserializer = cache.Deserializer;
@@ -201,8 +207,7 @@ namespace Dapper
                     deserializer = new DeserializerState(hash, GetDeserializer(type, reader, 0, -1, false));
                     cache.Deserializer = deserializer;
                 }
-                var result = ReadDeferred<T>(index, deserializer.Func, type);
-                return buffered ? result.ToList() : result;
+                return deserializer.Func;
             }
 
             private T ReadRow<T>(Type type, Row row)
@@ -390,12 +395,14 @@ namespace Dapper
                 return buffered ? result.ToList() : result;
             }
 
-            private IEnumerable<T> ReadDeferred<T>(int index, Func<DbDataReader, object> deserializer, Type effectiveType)
+            private IEnumerable<T> ReadDeferred<T>(int index, Type effectiveType)
             {
                 try
                 {
+                    Func<DbDataReader, object>? deserializer = null;
                     while (index == ResultIndex && reader?.Read() == true)
                     {
+                        deserializer ??= GetGridDeserializer(effectiveType, index);
                         yield return ConvertTo<T>(deserializer(reader));
                     }
                 }

@@ -166,32 +166,16 @@ namespace Dapper
 
             private Task<IEnumerable<T>> ReadAsyncImpl<T>(Type type, bool buffered)
             {
-                var deserializer = ValidateAndMarkConsumed(type, out var index);
+                var index = OnBeforeGrid();
                 if (buffered)
                 {
-                    return ReadBufferedAsync<T>(index, deserializer);
+                    return ReadBufferedAsync<T>(index, type);
                 }
                 else
                 {
-                    var result = ReadDeferred<T>(index, deserializer, type);
+                    var result = ReadDeferred<T>(index, type);
                     return Task.FromResult(result);
                 }
-            }
-
-            private Func<DbDataReader, object> ValidateAndMarkConsumed(Type type, out int index)
-            {
-                index = OnBeforeGrid();
-                var typedIdentity = Identity.ForGrid(type, index);
-                CacheInfo cache = GetCacheInfo(typedIdentity, null, addToCache);
-                var deserializer = cache.Deserializer;
-
-                int hash = GetColumnHash(reader);
-                if (deserializer is null || deserializer.Hash != hash)
-                {
-                    deserializer = new DeserializerState(hash, GetDeserializer(type, reader, 0, -1, false));
-                    cache.Deserializer = deserializer;
-                }
-                return deserializer.Func;
             }
 
             private async Task<T> ReadRowAsyncImpl<T>(Type type, Row row)
@@ -225,13 +209,15 @@ namespace Dapper
                 return result;
             }
 
-            private async Task<IEnumerable<T>> ReadBufferedAsync<T>(int index, Func<DbDataReader, object> deserializer)
+            private async Task<IEnumerable<T>> ReadBufferedAsync<T>(int index, Type type)
             {
                 try
                 {
                     var buffer = new List<T>();
+                    Func<DbDataReader, object>? deserializer = null;
                     while (index == ResultIndex && await reader!.ReadAsync(cancel).ConfigureAwait(false))
                     {
+                        deserializer ??= GetGridDeserializer(type, index);
                         buffer.Add(ConvertTo<T>(deserializer(reader)));
                     }
                     return buffer;
@@ -255,13 +241,14 @@ namespace Dapper
 
             private IAsyncEnumerable<T> ReadAsyncUnbufferedImpl<T>(Type type)
             {
-                var deserializer = ValidateAndMarkConsumed(type, out var index);
-                return ReadUnbufferedAsync<T>(index, deserializer, cancel);
+                var index = OnBeforeGrid();
+                return ReadUnbufferedAsync<T>(index, type, cancel);
             }
 
-            private async IAsyncEnumerable<T> ReadUnbufferedAsync<T>(int index, Func<DbDataReader, object> deserializer, [EnumeratorCancellation] CancellationToken cancel)
+            private async IAsyncEnumerable<T> ReadUnbufferedAsync<T>(int index, Type type, [EnumeratorCancellation] CancellationToken cancel)
             {
                 bool faulted = false;
+                Func<DbDataReader, object>? deserializer = null;
                 try
                 {
                     while (index == ResultIndex)
@@ -270,6 +257,7 @@ namespace Dapper
                         try
                         {
                             if (!await reader!.ReadAsync(cancel).ConfigureAwait(false)) break;
+                            deserializer ??= GetGridDeserializer(type, index);
                             value = ConvertTo<T>(deserializer(reader));
                         }
                         catch
