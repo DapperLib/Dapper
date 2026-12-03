@@ -227,6 +227,7 @@ namespace Dapper
 
             private async Task<IEnumerable<T>> ReadBufferedAsync<T>(int index, Func<DbDataReader, object> deserializer)
             {
+                bool faulted = false;
                 try
                 {
                     var buffer = new List<T>();
@@ -236,9 +237,21 @@ namespace Dapper
                     }
                     return buffer;
                 }
+                catch
+                {
+                    faulted = true;
+                    throw;
+                }
                 finally // finally so that First etc progresses things even when multiple rows
                 {
-                    await OnAfterGridAsync(index).ConfigureAwait(false);
+                    try
+                    {
+                        await OnAfterGridAsync(index).ConfigureAwait(false);
+                    }
+                    catch when (faulted)
+                    {
+                        // Preserve the read or conversion error if advancing the grid also fails.
+                    }
                 }
             }
 
