@@ -17,7 +17,7 @@ namespace Dapper.Tests.Performance
             BaseSetup();
 
             // Mighty needs the connection string to contain the ProviderName in addition to everything else for Reasons.
-            // However, it appears the SQL Server driver chokes on it if it's in the full connection string, so we programatically add it here.
+            // However, it appears the SQL Server driver chokes on it if it's in the full connection string, so we programmatically add it here.
             var connectionString = $"{ConnectionStringSettings.ConnectionString};ProviderName={ConnectionStringSettings.ProviderName}";
 
             _model = new MightyOrm<Post>(connectionString);
