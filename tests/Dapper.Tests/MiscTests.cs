@@ -538,7 +538,7 @@ insert #users16726709 values ('Fred','Bloggs') insert #users16726709 values ('To
             {
             }
 
-            // should not exception, since enumertated
+            // should not exception, since enumerated
             en = connection.Query("select 1 as one", buffered: false);
 
             Assert.True(gotException);

@@ -62,7 +62,7 @@ T row = connection.QuerySingle<T>(sql [, args]);
 
 where `args` can be (among other things):
 
-- a simple POCO (including anonyomous types) for named parameters
+- a simple POCO (including anonymous types) for named parameters
 - a `Dictionary<string,object>`
 - a `DynamicParameters` instance
 
