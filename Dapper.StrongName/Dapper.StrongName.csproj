@@ -13,6 +13,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Folder Include="Properties\" />
+    <!-- shared SQL lexing, compiled in as internal source: no runtime dependency -->
+    <PackageReference Include="Dapper.SqlLexing.Sources" PrivateAssets="all" />
     <Compile Include="..\Dapper\**\*.cs" Exclude="..\Dapper\obj\**\*.cs" />
   </ItemGroup>
 
