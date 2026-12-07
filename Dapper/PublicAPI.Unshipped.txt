@@ -1,6 +1,7 @@
 ﻿#nullable enable
 static Dapper.SqlMapper.Settings.PreferTypeHandlersForEnums.get -> bool
 static Dapper.SqlMapper.Settings.PreferTypeHandlersForEnums.set -> void
+Dapper.DynamicParameters.AddParameters(System.Data.IDbCommand! command) -> void
 static Dapper.SqlMapper.AddTypeHandlerFactory(Dapper.SqlMapper.TypeHandlerFactory! factory) -> void
 abstract Dapper.SqlMapper.TypeHandlerFactory.CanHandle(System.Type! type) -> bool
 abstract Dapper.SqlMapper.TypeHandlerFactory.Create(System.Type! type) -> Dapper.SqlMapper.ITypeHandler!
