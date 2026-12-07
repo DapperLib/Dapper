@@ -4,6 +4,7 @@
  */
 
 using System;
+using Dapper.SqlAnalysis.Lexing;
 using System.Collections;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -2539,16 +2540,62 @@ namespace Dapper
 
         internal static void ReplaceLiterals(IParameterLookup parameters, IDbCommand command, IList<LiteralToken> tokens)
         {
-            var sql = command.CommandText;
-            foreach (var token in tokens)
+            var texts = new string[tokens.Count];
+            var values = new string?[tokens.Count];
+            for (int i = 0; i < tokens.Count; i++)
             {
-                object? value = parameters[token.Member];
+                var token = tokens[i];
+                texts[i] = token.Token;
 #pragma warning disable 0618
-                string text = Format(value);
+                values[i] = Format(parameters[token.Member]);
 #pragma warning restore 0618
-                sql = sql.Replace(token.Token, text);
             }
-            command.CommandText = sql;
+            ApplyLiterals(command, texts, values);
+        }
+
+        private static readonly MethodInfo ApplyLiteralsMethod = typeof(SqlMapper).GetMethod(nameof(ApplyLiterals), BindingFlags.NonPublic | BindingFlags.Static)!;
+
+        /// <summary>
+        /// Replaces each <c>{=name}</c> in the command text whose spelling is in <paramref name="tokens"/>
+        /// with the matching entry of <paramref name="values"/>. Found with the shared lexer, in the
+        /// command's dialect: a token inside a string literal or comment is left alone. Where the
+        /// lexer cannot vouch for the text, every match is replaced, as the pattern match did.
+        /// </summary>
+        internal static void ApplyLiterals(IDbCommand command, string[] tokens, string?[] values)
+        {
+            var sql = command.CommandText;
+            if (string.IsNullOrEmpty(sql)) return;
+            var found = SqlLiteralTokens.Find(sql, GetDialect(command));
+            if (found is null) return;
+            var replacements = new string?[found.Count];
+            for (int i = 0; i < found.Count; i++)
+            {
+                var token = found[i];
+                for (int j = 0; j < tokens.Length; j++)
+                {
+                    if (tokens[j].Length == token.Length && string.CompareOrdinal(sql, token.Start, tokens[j], 0, token.Length) == 0)
+                    {
+                        replacements[i] = values[j];
+                        break;
+                    }
+                }
+            }
+            command.CommandText = SqlLiteralTokens.Replace(sql, found, replacements);
+        }
+
+        /// <summary>The SQL dialect a command speaks, from its provider type; the general one when unknown.</summary>
+        internal static SqlDialect GetDialect(IDbCommand command)
+        {
+            var type = command.GetType();
+            return type.Name switch
+            {
+                "SqlCommand" => SqlDialect.SqlServer, // System.Data.SqlClient and Microsoft.Data.SqlClient
+                "NpgsqlCommand" => SqlDialect.PostgreSql,
+                "MySqlCommand" => SqlDialect.MySql, // MySqlConnector and MySql.Data
+                "OracleCommand" => SqlDialect.Oracle,
+                "SqliteCommand" or "SQLiteCommand" => SqlDialect.SQLite, // Microsoft.Data.Sqlite and System.Data.SQLite
+                _ => SqlDialect.General,
+            };
         }
 
         [SuppressMessage("Style", "IDE0220:Add explicit cast", Justification = "Regex matches are Match")]
@@ -2921,12 +2968,8 @@ namespace Dapper
 
             if (literals.Count != 0 && propsList is not null)
             {
-                il.Emit(OpCodes.Ldarg_0); // command
-                il.Emit(OpCodes.Ldarg_0); // command, command
-                var cmdText = typeof(IDbCommand).GetProperty(nameof(IDbCommand.CommandText))!;
-                il.EmitCall(OpCodes.Callvirt, cmdText.GetGetMethod()!, null); // command, sql
-                Dictionary<Type, LocalBuilder>? locals = null;
-                LocalBuilder? local = null;
+                // only tokens naming a member are replaced; find those members first
+                var resolved = new List<(LiteralToken Literal, PropertyInfo Property)>(literals.Count);
                 foreach (var literal in literals)
                 {
                     // find the best member, preferring case-sensitive
@@ -2945,13 +2988,34 @@ namespace Dapper
                             }
                         }
                     }
-                    var prop = exact ?? fallback;
+                    if ((exact ?? fallback) is { } found) resolved.Add((literal, found));
+                }
 
-                    if (prop is not null)
+                if (resolved.Count != 0)
+                {
+                    // ApplyLiterals(command, tokens, values): replaced by position, so that a
+                    // token inside a string literal or comment is left alone
+                    il.Emit(OpCodes.Ldarg_0); // command
+                    EmitInt32(il, resolved.Count);
+                    il.Emit(OpCodes.Newarr, typeof(string)); // command, tokens
+                    for (int k = 0; k < resolved.Count; k++)
                     {
-                        il.Emit(OpCodes.Ldstr, literal.Token);
-                        il.Emit(OpCodes.Ldloc, typedParameterLocal); // command, sql, typed parameter
-                        il.EmitCall(callOpCode, prop.GetGetMethod()!, null); // command, sql, typed value
+                        il.Emit(OpCodes.Dup);
+                        EmitInt32(il, k);
+                        il.Emit(OpCodes.Ldstr, resolved[k].Literal.Token);
+                        il.Emit(OpCodes.Stelem_Ref);
+                    }
+                    EmitInt32(il, resolved.Count);
+                    il.Emit(OpCodes.Newarr, typeof(string)); // command, tokens, values
+                    Dictionary<Type, LocalBuilder>? locals = null;
+                    LocalBuilder? local = null;
+                    for (int k = 0; k < resolved.Count; k++)
+                    {
+                        var prop = resolved[k].Property;
+                        il.Emit(OpCodes.Dup);
+                        EmitInt32(il, k); // command, tokens, values, values, k
+                        il.Emit(OpCodes.Ldloc, typedParameterLocal); // command, tokens, values, values, k, typed parameter
+                        il.EmitCall(callOpCode, prop.GetGetMethod()!, null); // command, tokens, values, values, k, typed value
                         Type propType = prop.PropertyType;
                         var typeCode = Type.GetTypeCode(propType);
                         switch (typeCode)
@@ -2996,20 +3060,20 @@ namespace Dapper
                                         locals.Add(propType, local);
                                     }
                                 }
-                                il.Emit(OpCodes.Stloc, local); // command, sql
-                                il.Emit(OpCodes.Ldloca, local); // command, sql, ref-to-value
-                                il.EmitCall(OpCodes.Call, InvariantCulture, null); // command, sql, ref-to-value, culture
-                                il.EmitCall(OpCodes.Call, convert, null); // command, sql, string value
+                                il.Emit(OpCodes.Stloc, local); // command, tokens, values, values, k
+                                il.Emit(OpCodes.Ldloca, local); // command, tokens, values, values, k, ref-to-value
+                                il.EmitCall(OpCodes.Call, InvariantCulture, null); // command, tokens, values, values, k, ref-to-value, culture
+                                il.EmitCall(OpCodes.Call, convert, null); // command, tokens, values, values, k, string value
                                 break;
                             default:
-                                if (propType.IsValueType) il.Emit(OpCodes.Box, propType); // command, sql, object value
-                                il.EmitCall(OpCodes.Call, format, null); // command, sql, string value
+                                if (propType.IsValueType) il.Emit(OpCodes.Box, propType); // command, tokens, values, values, k, object value
+                                il.EmitCall(OpCodes.Call, format, null); // command, tokens, values, values, k, string value
                                 break;
                         }
-                        il.EmitCall(OpCodes.Callvirt, StringReplace, null);
+                        il.Emit(OpCodes.Stelem_Ref); // command, tokens, values
                     }
+                    il.EmitCall(OpCodes.Call, ApplyLiteralsMethod, null); // empty
                 }
-                il.EmitCall(OpCodes.Callvirt, cmdText.GetSetMethod()!, null); // empty
             }
 
             il.Emit(OpCodes.Ret);

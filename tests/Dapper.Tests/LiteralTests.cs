@@ -41,6 +41,25 @@ namespace Dapper.Tests
         }
 
         [Fact]
+        public void LiteralReplacementLeavesStringsAndComments()
+        {
+            // the token is replaced where it is SQL, and left alone inside a string literal or comment
+            var row = connection.QuerySingle("select {=x} as x, '{=x}' as y -- {=x}\n", new { x = 42 });
+            Assert.Equal(42, (int)row.x);
+            Assert.Equal("{=x}", (string)row.y);
+        }
+
+        [Fact]
+        public void LiteralReplacementDynamicLeavesStringsAndComments()
+        {
+            var args = new DynamicParameters();
+            args.Add("x", 42);
+            var row = connection.QuerySingle("select {=x} as x, '{=x}' as y /* {=x} */", args);
+            Assert.Equal(42, (int)row.x);
+            Assert.Equal("{=x}", (string)row.y);
+        }
+
+        [Fact]
         public void LiteralReplacementBoolean()
         {
             var row = connection.Query<int?>("select 42 where 1 = {=val}", new { val = true }).SingleOrDefault();
