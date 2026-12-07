@@ -126,8 +126,8 @@ namespace Dapper
 
             bool ICollection<KeyValuePair<string, object?>>.Remove(KeyValuePair<string, object?> item)
             {
-                IDictionary<string, object?> dic = this;
-                return dic.Remove(item.Key);
+                int index = table.IndexOfName(item.Key);
+                return TryGetValue(index, out object? value) && Equals(value, item.Value) && Remove(index);
             }
 
             bool ICollection<KeyValuePair<string, object?>>.IsReadOnly => false;
