@@ -2632,9 +2632,8 @@ namespace Dapper
             for (int i = 0; i < allTypeProps.Length; ++i)
             {
                 var p = allTypeProps[i];
-                // statics are excluded: the emitted IL loads the parameter instance before every
-                // getter call, which is an invalid program for a static getter
-                if (p.GetIndexParameters().Length == 0 && p.GetMethod?.IsStatic != true)
+                // The generated code loads the parameter instance and calls a public getter without arguments.
+                if (p.GetIndexParameters().Length == 0 && p.GetGetMethod() is { IsStatic: false })
                     propsList.Add(p);
             }
 
