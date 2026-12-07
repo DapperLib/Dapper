@@ -4,7 +4,7 @@
     <PackageVersion Include="EntityFramework" Version="6.1.3" />
     <PackageVersion Include="FastMember" Version="1.5.0" />
     <PackageVersion Include="Microsoft.Bcl.AsyncInterfaces" Version="10.0.8" />
-    <PackageVersion Include="Dapper.SqlLexing.Sources" Version="1.1.32-g8843180116" />
+    <PackageVersion Include="Dapper.SqlLexing.Sources" Version="1.1.36-g0ac73d7635" />
     <PackageVersion Include="Microsoft.CSharp" Version="4.7.0" />
     <PackageVersion Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" />
     <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="11.0.100-rc.1.26425.128" />

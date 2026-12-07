@@ -63,6 +63,16 @@ namespace Dapper.Tests
         }
 
         [Fact]
+        public void PseudoPositionalParameters_LeavesStringsAndComments()
+        {
+            // ?x? inside a string or comment is not a parameter (it used to count as a second reference, and throw)
+            using var connection = GetOleDbConnection();
+            var row = connection.QuerySingle("select ?x? as [A], '?x?' as [B] -- ?x?\n", new { x = 42 });
+            Assert.Equal(42, (int)row.A);
+            Assert.Equal("?x?", (string)row.B);
+        }
+
+        [Fact]
         public void PseudoPositionalParameters_ReusedParameter()
         {
             using var connection = GetOleDbConnection();

@@ -60,6 +60,16 @@ namespace Dapper.Tests
         }
 
         [Fact]
+        public void ParametersNamedOnlyInStringsOrCommentsAreNotBound()
+        {
+            // b and c are only mentioned inside a string and a comment: not parameters, so not bound
+            // (an object member cannot be a parameter value, so binding them would throw)
+            var row = connection.QuerySingle("select @a as a, '@b' as b -- @c\n", new { a = 1, b = new object(), c = new object() });
+            Assert.Equal(1, (int)row.a);
+            Assert.Equal("@b", (string)row.b);
+        }
+
+        [Fact]
         public void LiteralReplacementBoolean()
         {
             var row = connection.Query<int?>("select 42 where 1 = {=val}", new { val = true }).SingleOrDefault();

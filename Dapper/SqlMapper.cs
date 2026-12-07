@@ -1928,10 +1928,10 @@ namespace Dapper
             return info;
         }
 
+        // whether the SQL may use ?name? at all: the lexer (in the general dialect, since the
+        // provider is not known here) decides; where it cannot vouch, Dapper's pattern does
         private static bool ShouldPassByPosition(string sql)
-        {
-            return sql?.IndexOf('?') >= 0 && CompiledRegex.PseudoPositional.IsMatch(sql);
-        }
+            => SqlPseudoPositionalTokens.Find(sql, SqlDialect.General) is not null;
 
         private static void PassByPosition(IDbCommand cmd)
         {
@@ -1943,13 +1943,19 @@ namespace Dapper
             {
                 if (!string.IsNullOrEmpty(param.ParameterName)) parameters[param.ParameterName] = param;
             }
+            // ?name? outside strings and comments (as the provider's dialect reads them); where the
+            // lexer cannot vouch for the SQL, every match of Dapper's pattern, as before
+            var sql = cmd.CommandText;
+            var tokens = SqlPseudoPositionalTokens.Find(sql, GetDialect(cmd));
+            if (tokens is null) return;
             var consumed = new HashSet<string>(StringComparer.Ordinal);
+            var values = new string?[tokens.Count];
             bool firstMatch = true;
             int index = 0; // use this to spoof names; in most pseudo-positional cases, the name is ignored, however:
                            // for "snowflake", the name needs to be incremental i.e. "1", "2", "3"
-            cmd.CommandText = CompiledRegex.PseudoPositional.Replace(cmd.CommandText, match =>
+            for (int i = 0; i < tokens.Count; i++)
             {
-                string key = match.Groups[1].Value;
+                string key = tokens[i].GetParameterName(sql);
                 if (!consumed.Add(key))
                 {
                     throw new InvalidOperationException("When passing parameters by position, each parameter can only be referenced once");
@@ -1961,22 +1967,18 @@ namespace Dapper
                         firstMatch = false;
                         cmd.Parameters.Clear(); // only clear if we are pretty positive that we've found this pattern successfully
                     }
-                    // if found, return the anonymous token "?"
+                    // if found, use the anonymous token "?"
                     if (Settings.UseIncrementalPseudoPositionalParameterNames)
                     {
                         param.ParameterName = (++index).ToString();
                     }
                     cmd.Parameters.Add(param);
                     parameters.Remove(key);
-                    consumed.Add(key);
-                    return "?";
+                    values[i] = "?";
                 }
-                else
-                {
-                    // otherwise, leave alone for simple debugging
-                    return match.Value;
-                }
-            });
+                // otherwise, leave alone for simple debugging
+            }
+            if (!firstMatch) cmd.CommandText = SqlLiteralTokens.Replace(sql, tokens, values);
         }
 
         static DbDataReader GetDbDataReader(IDataReader reader)
@@ -2443,12 +2445,42 @@ namespace Dapper
         private static IEnumerable<PropertyInfo> FilterParameters(IEnumerable<PropertyInfo> parameters, string sql)
         {
             var list = new List<PropertyInfo>(16);
+            if (GetReferencedParameterNames(sql) is { } names)
+            {
+                // the lexer can vouch for the SQL: a member is used if a placeholder names it, and
+                // not if it is only mentioned inside a string or comment
+                foreach (var p in parameters)
+                {
+                    if (names.Contains(p.Name)) list.Add(p);
+                }
+                return list;
+            }
             foreach (var p in parameters)
             {
                 if (Regex.IsMatch(sql, @"[?@:$]" + p.Name + @"([^\p{L}\p{N}_]+|$)", RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant))
                     list.Add(p);
             }
             return list;
+        }
+
+        /// <summary>
+        /// The parameter names the SQL refers to (<c>@x</c>, <c>:x</c>, <c>?x</c>, <c>$x</c> and
+        /// <c>?x?</c>), outside strings and comments; <see langword="null"/> if the lexer cannot
+        /// vouch for the SQL. The general dialect, since the provider is not known here.
+        /// </summary>
+        internal static HashSet<string>? GetReferencedParameterNames(string sql)
+        {
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var scanner = new SqlScanner(sql, SqlDialect.General, skim: true);
+            while (scanner.TryNext(out var token))
+            {
+                if (token.IsDoubtful) return null;
+                if (token.Kind is SqlTokenKind.NamedParameter or SqlTokenKind.PseudoPositionalParameter)
+                {
+                    names.Add(token.GetParameterName(sql));
+                }
+            }
+            return names;
         }
 
         /// <summary>
