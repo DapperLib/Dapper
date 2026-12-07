@@ -1386,6 +1386,27 @@ SELECT value FROM @table WHERE value IN @myIds";
             connection.Query("SELECT @param1", parameters);
         }
 
+        private sealed class ParametersWithNonPublicGetters
+        {
+            public int Id { get; } = 42;
+            public int PrivateGetter { private get; set; }
+            public int SetOnly { set { } }
+        }
+
+        [Fact]
+        public void AddParameters_Command_IgnoresPropertiesWithoutPublicGetters()
+        {
+            using var connection = GetClosedConnection();
+            using var command = connection.CreateCommand();
+            command.CommandType = CommandType.StoredProcedure;
+            command.CommandText = "TestProcedure";
+
+            new DynamicParameters(new ParametersWithNonPublicGetters()).AddParameters(command);
+
+            Assert.Single(command.Parameters);
+            Assert.Equal(42, command.Parameters["Id"].Value);
+        }
+
         [Fact]
         public void TestParameterWithIndexer()
         {
