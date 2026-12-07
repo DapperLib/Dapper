@@ -3600,7 +3600,7 @@ namespace Dapper
                     var ctor = typeMap.FindConstructor(names, types);
                     if (ctor is null)
                     {
-                        string proposedTypes = "(" + string.Join(", ", types.Select((t, i) => t.FullName + " " + names[i]).ToArray()) + ")";
+                        string proposedTypes = "(" + string.Join(", ", types.Select((t, i) => t.FullName + " " + names[i])) + ")";
                         throw new InvalidOperationException($"A parameterless default constructor or a constructor compatible with column signature {proposedTypes} is required for {type.FullName} materialization. Nullable constructor parameters are supported.");
                     }
 
