@@ -135,7 +135,7 @@ namespace Dapper
             AddClause("where", sql, (object?)parameters, " AND ", "WHERE ", "\n", false);
 
         public SqlBuilder OrWhere(string sql, dynamic? parameters = null) =>
-            AddClause("where", sql, (object?)parameters, " OR ", "WHERE ", "\n", true);
+            AddClause("where", sql, (object?)parameters, " AND ", "WHERE ", "\n", true);
 
         public SqlBuilder OrderBy(string sql, dynamic? parameters = null) =>
             AddClause("orderby", sql, (object?)parameters, " , ", "ORDER BY ", "\n", false);
