@@ -480,7 +480,7 @@ namespace Dapper
         public virtual void Dispose()
         {
             var connection = _connection;
-            if (connection.State != ConnectionState.Closed)
+            if (connection is not null && connection.State != ConnectionState.Closed)
             {
                 _connection = null;
                 Transaction = null;
