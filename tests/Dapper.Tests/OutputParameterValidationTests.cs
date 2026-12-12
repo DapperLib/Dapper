@@ -71,6 +71,27 @@ public class OutputParameterValidationTests
         Assert.Equal(42, target.Value);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Get_NullOutputParameter_ThrowsHelpfulErrorForNonNullable(bool useDbNull)
+    {
+        // some providers surface an unset/null output parameter as a null Value
+        // rather than DBNull.Value; Get<T> must not surface that as a bare
+        // NullReferenceException from unboxing null to a value type (see #2135)
+        var args = new DynamicParameters();
+        args.Add("ErrorCode", dbType: DbType.Int32, direction: ParameterDirection.Output);
+        using var command = new SqlCommand();
+        using var connection = new SqlConnection();
+        var identity = new SqlMapper.Identity("exec proc", CommandType.StoredProcedure, connection, typeof(int), null);
+        ((SqlMapper.IDynamicParameters)args).AddParameters(command, identity);
+        command.Parameters["ErrorCode"].Value = useDbNull ? DBNull.Value : null;
+
+        Assert.Null(args.Get<int?>("ErrorCode"));
+        var error = Assert.Throws<ApplicationException>(() => args.Get<int>("ErrorCode"));
+        Assert.Contains("non nullable", error.Message);
+    }
+
     private static void Complete(DynamicParameters args, string name)
     {
         using var command = new SqlCommand();
