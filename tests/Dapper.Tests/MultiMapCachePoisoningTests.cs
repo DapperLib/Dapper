@@ -14,7 +14,7 @@ using Xunit;
 namespace Dapper.Tests
 {
     [Collection("MultiMapCachePoisoning")]
-    public sealed class MultiMapCachePoisoningTests
+    public sealed partial class MultiMapCachePoisoningTests
     {
         private sealed class Foo { public int Id { get; set; } }
         private sealed class Bar { public int OtherId { get; set; } }
@@ -128,6 +128,14 @@ namespace Dapper.Tests
             public Action? OnExecute { get; set; }
             public string? LastCommandText { get; private set; }
             public int LastParameterCount { get; private set; }
+            public object?[] LastParameterValues { get; private set; } = Array.Empty<object?>();
+            public string[] LastParameterNames { get; private set; } = Array.Empty<string>();
+            internal void Executed(string commandText, DbParameter[] parameters)
+            {
+                LastParameterValues = parameters.Select(p => p.Value).ToArray();
+                LastParameterNames = parameters.Select(p => p.ParameterName).ToArray();
+                Executed(commandText, parameters.Length);
+            }
             internal void Executed(string commandText, int parameterCount)
             {
                 LastCommandText = commandText;
@@ -161,7 +169,11 @@ namespace Dapper.Tests
             protected override DbParameterCollection DbParameterCollection => _params;
             protected override DbTransaction? DbTransaction { get; set; }
             public override void Cancel() { }
-            public override int ExecuteNonQuery() => 0;
+            public override int ExecuteNonQuery()
+            {
+                _conn.Executed(CommandText, _params.Cast<DbParameter>().ToArray());
+                return 0;
+            }
             public override object? ExecuteScalar() => null;
             public override void Prepare() { }
             protected override DbParameter CreateDbParameter() => new FakeParameter();
