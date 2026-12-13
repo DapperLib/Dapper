@@ -2299,7 +2299,7 @@ namespace Dapper
                             }
                             else
                             {
-                                return "(SELECT " + variableName + " WHERE 1 = 0)";
+                                return "(SELECT " + (byPosition ? variableName + namePrefix + variableName : variableName) + " WHERE 1 = 0)";
                             }
                         }, RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant);
                         var dummyParam = command.CreateParameter();
