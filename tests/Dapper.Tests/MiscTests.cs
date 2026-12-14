@@ -1359,6 +1359,51 @@ insert TPTable (Value) values (2), (568)");
             Assert.Single(results);
         }
 
+        private struct Issue1900_Foo
+        {
+            public int ID { get; set; }
+            public string? Name { get; set; }
+        }
+
+        [Fact]
+        public void Issue1900_NullableStruct_PopulatedRow()
+        {
+            const string sql = "SELECT 1 AS [ID], 'Something' AS [Name]";
+
+            var first = connection.QueryFirstOrDefault<Issue1900_Foo?>(sql);
+            Assert.NotNull(first);
+            Assert.Equal(1, first.Value.ID);
+            Assert.Equal("Something", first.Value.Name);
+
+            var single = connection.Query<Issue1900_Foo?>(sql).Single();
+            Assert.NotNull(single);
+            Assert.Equal(1, single.Value.ID);
+            Assert.Equal("Something", single.Value.Name);
+        }
+
+        [Fact]
+        public void Issue1900_NullableStruct_NoRows()
+        {
+            var row = connection.QueryFirstOrDefault<Issue1900_Foo?>("SELECT 1 AS [ID], 'Something' AS [Name] WHERE 1 = 0");
+            Assert.Null(row);
+        }
+
+        [Fact]
+        public async Task Issue1900_NullableStruct_PopulatedRow_Async()
+        {
+            var row = (await connection.QueryAsync<Issue1900_Foo?>("SELECT 1 AS [ID], 'Something' AS [Name]")).Single();
+            Assert.NotNull(row);
+            Assert.Equal(1, row.Value.ID);
+            Assert.Equal("Something", row.Value.Name);
+        }
+
+        [Fact]
+        public void Issue1900_NullableInt_Unchanged()
+        {
+            Assert.Equal(5, connection.QuerySingle<int?>("SELECT 5"));
+            Assert.Null(connection.QuerySingle<int?>("SELECT NULL"));
+        }
+
         [Fact]
         public void SetDynamicProperty_WithReferenceType_Succeeds()
         {

@@ -2006,6 +2006,13 @@ namespace Dapper
                 {
                     return GetHandlerDeserializer(handler, type, startBound);
                 }
+                // Nullable<T> for a multi-column struct T: map onto T itself (a boxed T unboxes to T? at the call site).
+                // Value tuples already handle T? themselves; multi-map splits need null for a missing split, which a struct map can't express
+                if (!returnNullIfFirstMissing && type.IsValueType
+                    && Nullable.GetUnderlyingType(type) is { } nullableOf && !IsValueTuple(nullableOf))
+                {
+                    return GetTypeDeserializer(nullableOf, reader, startBound, length, returnNullIfFirstMissing);
+                }
                 return GetTypeDeserializer(type, reader, startBound, length, returnNullIfFirstMissing);
             }
             return GetSimpleValueDeserializer(type, underlyingType ?? type, startBound, useGetFieldValue);

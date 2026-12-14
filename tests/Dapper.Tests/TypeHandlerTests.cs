@@ -751,6 +751,41 @@ namespace Dapper.Tests
             public Blarg SomeBlargValue { get; }
         }
 
+        [Fact]
+        public void Issue1900_HandlerRegisteredNullableStruct_Unchanged()
+        {
+            Issue1900_PointHandler.Register();
+
+            var row = connection.Query<Issue1900_Point?>("SELECT 5").Single();
+
+            Assert.Equal(new Issue1900_Point(5), row);
+            Assert.Equal(typeof(Issue1900_Point?), Issue1900_PointHandler.LastDestinationType); // handler still sees T?, not T
+        }
+
+        public readonly struct Issue1900_Point
+        {
+            public Issue1900_Point(int value) => Value = value;
+            public int Value { get; }
+        }
+
+        public class Issue1900_PointHandler : SqlMapper.ITypeHandler
+        {
+            public static void Register() => SqlMapper.AddTypeHandler(typeof(Issue1900_Point), Instance);
+            private Issue1900_PointHandler() { }
+            private static readonly Issue1900_PointHandler Instance = new();
+            public static Type? LastDestinationType { get; private set; }
+
+            object? SqlMapper.ITypeHandler.Parse(Type destinationType, object value)
+            {
+                LastDestinationType = destinationType;
+                Assert.IsType<int>(value); // checking not DbNull etc
+                return new Issue1900_Point((int)value);
+            }
+
+            void SqlMapper.ITypeHandler.SetValue(IDbDataParameter parameter, object value)
+                => parameter.Value = value is Issue1900_Point point ? point.Value : value;
+        }
+
         [Theory]
         [InlineData(true)]
         [InlineData(false)]
