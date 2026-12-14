@@ -2013,7 +2013,15 @@ namespace Dapper
 
         private static Func<DbDataReader, object> GetHandlerDeserializer(ITypeHandler handler, Type type, int startBound)
         {
-            return reader => handler.Parse(type, reader.GetValue(startBound))!;
+            if (type.IsValueType && Nullable.GetUnderlyingType(type) is null)
+            {
+                return reader => handler.Parse(type, reader.GetValue(startBound))!;
+            }
+            return reader =>
+            {
+                var val = reader.GetValue(startBound);
+                return val is DBNull ? null! : handler.Parse(type, val)!;
+            };
         }
 
         private static Exception MultiMapException(IDataRecord reader, string? splitOn = null)
