@@ -403,10 +403,10 @@ namespace Dapper
             }
             while (diving is not null);
 
-            var dynamicParamName = string.Concat(names.ToArray());
+            var dynamicParamName = string.Concat(names);
 
             // Before we get all emitty...
-            var lookup = string.Join("|", names.ToArray());
+            var lookup = string.Join("|", names);
 
             var cache = CachedOutputSetters<T>.Cache;
             var setter = (Action<object, DynamicParameters>?)cache[lookup];
@@ -445,8 +445,9 @@ namespace Dapper
             var lastMember = lastMemberAccess.Member;
             if (lastMember is PropertyInfo property)
             {
-                var set = property.GetSetMethod(true);
-                il.Emit(OpCodes.Callvirt, set!); // SET
+                var set = property.GetSetMethod(true)
+                    ?? throw new InvalidOperationException($"Property '{property.Name}' must have a setter to be used as an output parameter.");
+                il.Emit(OpCodes.Callvirt, set); // SET
             }
             else
             {

@@ -438,7 +438,12 @@ namespace Dapper
                 if (deserializer is null || deserializer.Hash != hash)
                 {
                     if (reader.FieldCount == 0)
+                    {
+                        reader.Dispose();
+                        reader = null;
+                        command.OnCompleted();
                         return Enumerable.Empty<T>();
+                    }
                     deserializer = info.Deserializer = new DeserializerState(hash, GetDeserializer(effectiveType, reader, 0, -1, false));
                     if (command.AddToCache) SetQueryCache(identity, info);
                 }
@@ -462,7 +467,7 @@ namespace Dapper
                 {
                     // can't use ReadAsync / cancellation; but this will have to do
                     wasClosed = false; // don't close if handing back an open reader; rely on the command-behavior
-                    var deferred = ExecuteReaderSync<T>(reader, func, command.Parameters);
+                    var deferred = ExecuteReaderSync<T>(reader, effectiveType, func, command.Parameters);
                     reader = null; // to prevent it being disposed before the caller gets to see it
                     return deferred;
                 }
@@ -568,6 +573,7 @@ namespace Dapper
 
                 CacheInfo? info = null;
                 string? masterSql = null;
+                Type? paramType = null;
                 if ((command.Flags & CommandFlags.Pipelined) != 0)
                 {
                     const int MAX_PENDING = 100;
@@ -582,8 +588,6 @@ namespace Dapper
                                 isFirst = false;
                                 cmd = command.TrySetupAsyncCommand(cnn, null);
                                 masterSql = cmd.CommandText;
-                                var identity = new Identity(command.CommandText, cmd.CommandType, cnn, null, obj.GetType());
-                                info = GetCacheInfo(identity, obj, command.AddToCache);
                             }
                             else if (pending.Count >= MAX_PENDING)
                             {
@@ -596,6 +600,13 @@ namespace Dapper
                             else
                             {
                                 cmd = command.TrySetupAsyncCommand(cnn, null);
+                            }
+                            var type = obj.GetType();
+                            if (type != paramType)
+                            {
+                                paramType = type;
+                                var identity = new Identity(command.CommandText, cmd.CommandType, cnn, null, type);
+                                info = GetCacheInfo(identity, obj, command.AddToCache);
                             }
                             info!.ParamReader!(cmd, obj);
 
@@ -629,13 +640,18 @@ namespace Dapper
                         {
                             masterSql = cmd.CommandText;
                             isFirst = false;
-                            var identity = new Identity(command.CommandText, cmd.CommandType, cnn, null, obj.GetType());
-                            info = GetCacheInfo(identity, obj, command.AddToCache);
                         }
                         else
                         {
                             cmd.CommandText = masterSql; // because we do magic replaces on "in" etc
                             cmd.Parameters.Clear(); // current code is Add-tastic
+                        }
+                        var type = obj.GetType();
+                        if (type != paramType)
+                        {
+                            paramType = type;
+                            var identity = new Identity(command.CommandText, cmd.CommandType, cnn, null, type);
+                            info = GetCacheInfo(identity, obj, command.AddToCache);
                         }
                         info!.ParamReader!(cmd, obj);
                         total += await cmd.ExecuteNonQueryAsync(command.CancellationToken).ConfigureAwait(false);
@@ -1014,13 +1030,13 @@ namespace Dapper
             }
         }
 
-        private static IEnumerable<T> ExecuteReaderSync<T>(DbDataReader reader, Func<DbDataReader, object> func, object? parameters)
+        private static IEnumerable<T> ExecuteReaderSync<T>(DbDataReader reader, Type effectiveType, Func<DbDataReader, object> func, object? parameters)
         {
             using (reader)
             {
                 while (reader.Read())
                 {
-                    yield return (T)func(reader);
+                    yield return GetValue<T>(reader, effectiveType, func(reader));
                 }
                 while (reader.NextResult()) { /* ignore subsequent result sets */ }
                 (parameters as IParameterCallbacks)?.OnCompleted();
@@ -1352,6 +1368,7 @@ namespace Dapper
                             reader.Dispose();
 #endif
                             reader = null;
+                            command.OnCompleted();
                             yield break;
                         }
                         deserializer = info.Deserializer = new DeserializerState(hash, GetDeserializer(effectiveType, reader, 0, -1, false));
