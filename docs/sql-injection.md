@@ -1,10 +1,10 @@
 # Avoiding SQL injection
 
-Dapper runs the SQL text you give it. It does not build or rewrite that text for you, so avoiding SQL injection comes down to one rule: **never put untrusted values into the SQL string; pass them as parameters.**
+Dapper runs the SQL text you give it. It does not build that text for you, and it (mostly) leaves it alone: the only rewrites are placeholders (for example list expansion) and numeric or `bool` literals, never your values as text. So avoiding SQL injection comes down to one rule: **never put untrusted values into the SQL string; pass them as parameters.**
 
 ## Which methods take raw SQL?
 
-Every Dapper method that accepts a `sql` string (or a `CommandDefinition`, which holds one) runs it as written. That includes all the `IDbConnection` extension methods, in their sync and async forms:
+Every Dapper method that accepts a `sql` string (or a `CommandDefinition`, which holds one) runs that text. That includes the `IDbConnection` extension methods, in their sync and async forms, such as:
 
 - `Query`, `QueryAsync`, `QueryUnbufferedAsync`
 - `QueryFirst`, `QueryFirstOrDefault`, `QuerySingle`, `QuerySingleOrDefault` (and their async forms)
@@ -39,7 +39,7 @@ connection.Query<User>("select * from Users where Name = @Name", new { Name = na
 
 The same call returns no rows for that input.
 
-Parameters can come from an anonymous type, a POCO, or a `DynamicParameters` instance. `DynamicParameters` is handy when the SQL is assembled in pieces:
+Parameters can come from an anonymous type, a POCO, or a `DynamicParameters` instance. Prefer an anonymous type almost every time: Dapper only sends the members that the SQL actually uses and omits the rest, so passing extra members does no harm. Reserve `DynamicParameters` for cases that need it, such as output parameters or values added conditionally while the SQL is assembled in pieces:
 
 ```csharp
 var sql = "select * from Users where 1 = 1";
@@ -64,6 +64,8 @@ connection.Query<User>("select * from Users where Name in @Names", new { Names =
 
 Do not build the list yourself with `string.Join`.
 
+With Npgsql (PostgreSQL), Dapper does not expand the list: it passes it as a native array parameter, so `in @Names` fails. Use `where Name = any(@Names)` instead. It is still a single parameter, so it is just as safe.
+
 ## Things that cannot be parameters
 
 Parameters stand in for values. They cannot stand in for table names, column names, or keywords such as `asc` and `desc`. If one of those depends on user input, choose it from a list that you control instead of using the input directly:
@@ -75,6 +77,14 @@ if (!allowed.Contains(column))
     throw new ArgumentException("Unknown column.", nameof(column));
 
 connection.Query<User>($"select {column} from Users where Id = @Id", new { Id = id });
+```
+
+## Dapper.SqlBuilder
+
+`Dapper.SqlBuilder` methods such as `.Where(...)`, `.OrderBy(...)` and `.Select(...)` take SQL *fragments*. The same rule applies: the fragment is fixed text that you wrote, and values go in the builder's parameters, never interpolated into the fragment:
+
+```csharp
+builder.Where("Role = @Role", new { Role = role });
 ```
 
 ## Literal replacements
@@ -90,7 +100,7 @@ Because the value is written into the text, use them for fixed values such as a 
 
 ## Stored procedures
 
-Passing parameters to a stored procedure with `commandType: CommandType.StoredProcedure` keeps the values out of the SQL text. A stored procedure that builds dynamic SQL internally can still be vulnerable, so the rule applies there too.
+A SQL string that is a single bare name, such as `connection.Execute("MyProc", ...)`, is run as a stored procedure (Dapper infers `CommandType.StoredProcedure` when the text has no whitespace, operators, comments or semicolons); you can also say so explicitly with `commandType: CommandType.StoredProcedure`. Passing parameters to a stored procedure keeps the values out of the SQL text. A stored procedure that builds dynamic SQL internally can still be vulnerable, so the rule applies there too.
 
 ## Checklist
 
