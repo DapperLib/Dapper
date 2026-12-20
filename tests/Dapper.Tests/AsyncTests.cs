@@ -454,6 +454,120 @@ namespace Dapper.Tests
         }
 
         [Fact]
+        public async Task TestMultiMapWithSplitQueryUnbufferedAsync()
+        {
+            const string sql = "select 1 as id, 'abc' as name, 2 as id, 'def' as name union all select 3, 'ghi', 4, 'jkl'";
+            var products = new List<Product>();
+            await foreach (var prod in connection.QueryUnbufferedAsync<Product, Category, Product>(sql, (prod, cat) =>
+            {
+                prod.Category = cat;
+                return prod;
+            }).ConfigureAwait(false))
+            {
+                products.Add(prod);
+            }
+
+            Assert.Equal(2, products.Count);
+            var first = products[0];
+            Assert.Equal(1, first.Id);
+            Assert.Equal("abc", first.Name);
+            Assert.NotNull(first.Category);
+            Assert.Equal(2, first.Category.Id);
+            Assert.Equal("def", first.Category.Name);
+            var second = products[1];
+            Assert.Equal(3, second.Id);
+            Assert.NotNull(second.Category);
+            Assert.Equal(4, second.Category.Id);
+            Assert.Equal("jkl", second.Category.Name);
+        }
+
+        [Fact]
+        public async Task TestMultiMapThreeTypesQueryUnbufferedAsync()
+        {
+            const string sql = "select 1 as id, 'abc' as name, 2 as id, 'def' as name, 3 as id, 'ghi' as name";
+            var results = new List<(Product Product, Category Category, Category Other)>();
+            await foreach (var row in connection.QueryUnbufferedAsync<Product, Category, Category, (Product, Category, Category)>(sql,
+                (prod, cat, other) => (prod, cat, other)).ConfigureAwait(false))
+            {
+                results.Add(row);
+            }
+
+            var single = Assert.Single(results);
+            Assert.Equal(1, single.Product.Id);
+            Assert.Equal("def", single.Category.Name);
+            Assert.Equal(3, single.Other.Id);
+            Assert.Equal("ghi", single.Other.Name);
+        }
+
+        [Fact]
+        public async Task TestMultiMapArbitraryWithSplitQueryUnbufferedAsync()
+        {
+            const string sql = "select 1 as id, 'abc' as name, 2 as id, 'def' as name";
+            var products = new List<Product>();
+            await foreach (var prod in connection.QueryUnbufferedAsync<Product>(sql, new[] { typeof(Product), typeof(Category) }, (objects) =>
+            {
+                var prod = (Product)objects[0];
+                prod.Category = (Category)objects[1];
+                return prod;
+            }).ConfigureAwait(false))
+            {
+                products.Add(prod);
+            }
+
+            var product = Assert.Single(products);
+            Assert.Equal(1, product.Id);
+            Assert.Equal("abc", product.Name);
+            Assert.NotNull(product.Category);
+            Assert.Equal(2, product.Category.Id);
+            Assert.Equal("def", product.Category.Name);
+        }
+
+        [Fact]
+        public async Task TestMultiMapWithSplitClosedConnQueryUnbufferedAsync()
+        {
+            const string sql = "select 1 as id, 'abc' as name, 2 as id, 'def' as name";
+
+            using var conn = GetClosedConnection();
+            var products = new List<Product>();
+            await foreach (var prod in conn.QueryUnbufferedAsync<Product, Category, Product>(sql, (prod, cat) =>
+            {
+                prod.Category = cat;
+                return prod;
+            }).ConfigureAwait(false))
+            {
+                products.Add(prod);
+            }
+
+            var product = Assert.Single(products);
+            Assert.Equal(1, product.Id);
+            Assert.NotNull(product.Category);
+            Assert.Equal(2, product.Category.Id);
+            Assert.Equal(ConnectionState.Closed, conn.State);
+        }
+
+        [Fact]
+        public async Task TestMultiMapQueryUnbufferedAsync_Cancellation()
+        {
+            const string sql = "select 1 as id, 'abc' as name, 2 as id, 'def' as name union all select 3, 'ghi', 4, 'jkl'";
+            using var cts = new CancellationTokenSource();
+            var products = new List<Product>();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            {
+                await foreach (var prod in connection.QueryUnbufferedAsync<Product, Category, Product>(sql, (prod, cat) =>
+                {
+                    prod.Category = cat;
+                    return prod;
+                }).ConfigureAwait(false).WithCancellation(cts.Token))
+                {
+                    products.Add(prod);
+                    cts.Cancel(); // cancel after first item
+                }
+            });
+            var product = Assert.Single(products); // we don't expect the second row because of the cancellation
+            Assert.Equal(1, product.Id);
+        }
+
+        [Fact]
         public async Task TestMultiMapWithSplitClosedConnAsync()
         {
             const string sql = "select 1 as id, 'abc' as name, 2 as id, 'def' as name";
