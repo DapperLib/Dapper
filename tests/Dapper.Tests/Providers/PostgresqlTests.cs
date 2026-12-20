@@ -44,6 +44,32 @@ namespace Dapper.Tests
             new Cat() { Breed = "Persian", Name="MAGNA"}
         };
 
+#if NET6_0_OR_GREATER
+        [FactPostgresql] // #2226: Npgsql 10 boxes DateOnly/TimeOnly for date/time columns;
+        // both spellings of a date read must work regardless of which box arrives
+        public void DateOnlyDateTimeInterchange()
+        {
+            using var conn = GetOpenNpgsqlConnection();
+            Assert.Equal(new DateTime(2021, 1, 1), conn.QuerySingle<DateTime>("select '2021-01-01'::date"));
+            Assert.Equal(new DateTime(2021, 1, 1), conn.QuerySingle<DateTime?>("select '2021-01-01'::date"));
+            Assert.Equal(new DateOnly(2021, 1, 1), conn.QuerySingle<DateOnly>("select '2021-01-01'::date"));
+            Assert.Equal(new TimeOnly(3, 3, 3), conn.QuerySingle<TimeOnly>("select '03:03:03'::time"));
+
+            var row = conn.QuerySingle<DateReadings>(
+                "select '2021-01-01'::date as \"AsDateTime\", '2021-01-01'::date as \"AsDateOnly\", '2021-01-01'::date as \"AsNullableDateTime\"");
+            Assert.Equal(new DateTime(2021, 1, 1), row.AsDateTime);
+            Assert.Equal(new DateOnly(2021, 1, 1), row.AsDateOnly);
+            Assert.Equal(new DateTime(2021, 1, 1), row.AsNullableDateTime);
+        }
+
+        private class DateReadings
+        {
+            public DateTime AsDateTime { get; set; }
+            public DateOnly AsDateOnly { get; set; }
+            public DateTime? AsNullableDateTime { get; set; }
+        }
+#endif
+
         [FactPostgresql]
         public void TestPostgresqlArrayParameters()
         {
@@ -107,6 +133,26 @@ namespace Dapper.Tests
             var r = conn.Query<int[]>("select array[1,2,3]").ToList();
             Assert.Single(r);
             Assert.Equal(new[] { 1, 2, 3 }, r.Single());
+        }
+
+        private class ArrayColumnRow
+        {
+            public IReadOnlyList<short>? Shorts { get; set; }
+            public IEnumerable<int>? Ints { get; set; }
+            public int[]? Raw { get; set; }
+        }
+
+        [FactPostgresql] // #2231: Npgsql 7, 8 and 10 report array columns via GetFieldType as
+        // typeof(Array), not the concrete array type; both member shapes must still bind
+        public void TestPostgresqlArrayColumnToInterfaceMembers()
+        {
+            using var conn = GetOpenNpgsqlConnection();
+
+            var row = conn.QuerySingle<ArrayColumnRow>(
+                "select array[1,2,3]::smallint[] as \"Shorts\", array[10,20,30]::int[] as \"Ints\", array[7,8]::int[] as \"Raw\"");
+            Assert.Equal(new short[] { 1, 2, 3 }, row.Shorts);
+            Assert.Equal(new[] { 10, 20, 30 }, row.Ints);
+            Assert.Equal(new[] { 7, 8 }, row.Raw);
         }
 
         [FactPostgresql]

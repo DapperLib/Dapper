@@ -38,12 +38,104 @@ namespace Dapper.Tests
 
         private DbConnection MarsConnection => _marsConnection ??= Provider.GetOpenConnection(true);
 
+        [Theory]
+        [InlineData(false, false, 0)]
+        [InlineData(false, false, 1)]
+        [InlineData(false, false, 2)]
+        [InlineData(false, false, 3)]
+        [InlineData(true, false, 0)]
+        [InlineData(true, false, 1)]
+        [InlineData(true, false, 2)]
+        [InlineData(true, false, 3)]
+        [InlineData(false, true, 0)]
+        [InlineData(false, true, 1)]
+        [InlineData(false, true, 2)]
+        [InlineData(false, true, 3)]
+        [InlineData(true, true, 0)]
+        [InlineData(true, true, 1)]
+        [InlineData(true, true, 2)]
+        [InlineData(true, true, 3)]
+        public async Task Execute_MixedParameterTypes_Issue1708(bool useAsync, bool pipelined, int pattern)
+        {
+            if (pipelined)
+                Skip.If<Microsoft.Data.SqlClient.SqlClientFactory>(Provider.Factory, "Pipelined Microsoft.Data.SqlClient execution is tracked in #2028.");
+            using var conn = Provider.GetOpenConnection(pipelined);
+            conn.Execute("create table #Issue1708 (Id int not null)");
+            int count = pipelined ? 105 : 3;
+            BatchRow[] rows = Enumerable.Range(1, count).Select(i =>
+            {
+                BatchRow row = pattern switch
+                {
+                    0 => i % 2 == 1 ? new DerivedBatchRow() : new BatchRow(),
+                    1 => i % 2 == 1 ? new BatchRow() : new DerivedBatchRow(),
+                    2 => i % 2 == 1 ? new DerivedBatchRow() : new OtherBatchRow(),
+                    _ => new DerivedBatchRow(),
+                };
+                row.Id = i;
+                return row;
+            }).ToArray();
+            var command = new CommandDefinition("insert #Issue1708 (Id) values (@Id)", rows,
+                flags: pipelined ? CommandFlags.Pipelined : CommandFlags.None);
+            int affected = useAsync ? await conn.ExecuteAsync(command) : conn.Execute(command);
+
+            Assert.Equal(count, affected);
+            Assert.Equal(Enumerable.Range(1, count), conn.Query<int>("select Id from #Issue1708 order by Id"));
+        }
+
+        private class BatchRow { public int Id { get; set; } }
+        private class DerivedBatchRow : BatchRow { }
+        private class OtherBatchRow : BatchRow { }
+
         [Fact]
         public async Task TestBasicStringUsageAsync()
         {
             var query = await connection.QueryAsync<string>("select 'abc' as [Value] union all select @txt", new { txt = "def" }).ConfigureAwait(false);
             var arr = query.ToArray();
             Assert.Equal(new[] { "abc", "def" }, arr);
+        }
+
+        [Theory]
+        [InlineData(CommandFlags.None)]
+        [InlineData(CommandFlags.Buffered)]
+        public async Task QueryAsync_ConvertsIntegerToBoolean_Issue1901(CommandFlags flags)
+        {
+            var rows = await connection.QueryAsync<bool>(new CommandDefinition(
+                "select 0 union all select 1", flags: flags));
+            Assert.Equal(new[] { false, true }, rows.ToArray());
+        }
+
+        [Theory]
+        [InlineData(CommandFlags.None)]
+        [InlineData(CommandFlags.Buffered)]
+        public async Task QueryAsync_ConvertsNullableBoolean_Issue1901(CommandFlags flags)
+        {
+            var rows = await connection.QueryAsync<bool?>(new CommandDefinition(
+                "select cast(null as int) union all select 1", flags: flags));
+            Assert.Equal(new bool?[] { null, true }, rows.ToArray());
+        }
+
+        [Theory]
+        [InlineData(CommandFlags.None)]
+        [InlineData(CommandFlags.Buffered)]
+        public async Task QueryAsync_ConvertsIntegerToInt64_Issue1901(CommandFlags flags)
+        {
+            var rows = await connection.QueryAsync<long>(new CommandDefinition("select 42", flags: flags));
+            Assert.Equal(42L, rows.Single());
+        }
+
+        [Theory]
+        [InlineData(CommandFlags.None)]
+        [InlineData(CommandFlags.Buffered)]
+        public async Task QueryAsync_ReportsConversionError_Issue1901(CommandFlags flags)
+        {
+            var error = await Assert.ThrowsAsync<DataException>(async () =>
+            {
+                var rows = await connection.QueryAsync<int>(new CommandDefinition(
+                    "select 'not an integer' as Value", flags: flags));
+                rows.ToArray();
+            });
+            Assert.Contains("Error parsing column 0", error.Message);
+            Assert.IsType<FormatException>(error.InnerException);
         }
 
         [Fact]
@@ -301,6 +393,26 @@ namespace Dapper.Tests
         }
 
         [Fact]
+        public async Task TestMultiMapWithSplitUnbufferedAsync()
+        {
+            const string sql = "select 1 as id, 'abc' as name, 2 as id, 'def' as name";
+            var productQuery = await connection.QueryAsync<Product, Category, Product>(sql, (prod, cat) =>
+            {
+                prod.Category = cat;
+                return prod;
+            }, buffered: false).ConfigureAwait(false);
+
+            // the reader must still be alive when we start enumerating, even though
+            // the QueryAsync call above has already completed
+            var product = productQuery.First();
+            Assert.Equal(1, product.Id);
+            Assert.Equal("abc", product.Name);
+            Assert.NotNull(product.Category);
+            Assert.Equal(2, product.Category.Id);
+            Assert.Equal("def", product.Category.Name);
+        }
+
+        [Fact]
         public async Task TestMultiMapArbitraryWithSplitAsync()
         {
             const string sql = "select 1 as id, 'abc' as name, 2 as id, 'def' as name";
@@ -313,6 +425,27 @@ namespace Dapper.Tests
 
             var product = productQuery.First();
             // assertions
+            Assert.Equal(1, product.Id);
+            Assert.Equal("abc", product.Name);
+            Assert.NotNull(product.Category);
+            Assert.Equal(2, product.Category.Id);
+            Assert.Equal("def", product.Category.Name);
+        }
+
+        [Fact]
+        public async Task TestMultiMapArbitraryWithSplitUnbufferedAsync()
+        {
+            const string sql = "select 1 as id, 'abc' as name, 2 as id, 'def' as name";
+            var productQuery = await connection.QueryAsync<Product>(sql, new[] { typeof(Product), typeof(Category) }, (objects) =>
+            {
+                var prod = (Product)objects[0];
+                prod.Category = (Category)objects[1];
+                return prod;
+            }, buffered: false).ConfigureAwait(false);
+
+            // the reader must still be alive when we start enumerating, even though
+            // the QueryAsync call above has already completed
+            var product = productQuery.First();
             Assert.Equal(1, product.Id);
             Assert.Equal("abc", product.Name);
             Assert.NotNull(product.Category);
@@ -892,38 +1025,46 @@ SET @AddressPersonId = @PersonId", p).ConfigureAwait(false))
                     return board;
                 };
 
+                Action<ReviewBoard> assertResult = p =>
+                {
+                    Assert.Equal(1, p.Id);
+                    Assert.Equal("Review Board 1", p.Name);
+                    Assert.NotNull(p.User1);
+                    Assert.NotNull(p.User2);
+                    Assert.NotNull(p.User3);
+                    Assert.NotNull(p.User4);
+                    Assert.NotNull(p.User5);
+                    Assert.NotNull(p.User6);
+                    Assert.NotNull(p.User7);
+                    Assert.NotNull(p.User8);
+                    Assert.NotNull(p.User9);
+                    Assert.Equal(1, p.User1.Id);
+                    Assert.Equal(2, p.User2.Id);
+                    Assert.Equal(3, p.User3.Id);
+                    Assert.Equal(4, p.User4.Id);
+                    Assert.Equal(5, p.User5.Id);
+                    Assert.Equal(6, p.User6.Id);
+                    Assert.Equal(7, p.User7.Id);
+                    Assert.Equal(8, p.User8.Id);
+                    Assert.Equal(9, p.User9.Id);
+                    Assert.Equal("User 1", p.User1.Name);
+                    Assert.Equal("User 2", p.User2.Name);
+                    Assert.Equal("User 3", p.User3.Name);
+                    Assert.Equal("User 4", p.User4.Name);
+                    Assert.Equal("User 5", p.User5.Name);
+                    Assert.Equal("User 6", p.User6.Name);
+                    Assert.Equal("User 7", p.User7.Name);
+                    Assert.Equal("User 8", p.User8.Name);
+                    Assert.Equal("User 9", p.User9.Name);
+                };
+
                 var data = (await connection.QueryAsync<ReviewBoard>(sql, types, mapper).ConfigureAwait(false)).ToList();
 
-                var p = data[0];
-                Assert.Equal(1, p.Id);
-                Assert.Equal("Review Board 1", p.Name);
-                Assert.NotNull(p.User1);
-                Assert.NotNull(p.User2);
-                Assert.NotNull(p.User3);
-                Assert.NotNull(p.User4);
-                Assert.NotNull(p.User5);
-                Assert.NotNull(p.User6);
-                Assert.NotNull(p.User7);
-                Assert.NotNull(p.User8);
-                Assert.NotNull(p.User9);
-                Assert.Equal(1, p.User1.Id);
-                Assert.Equal(2, p.User2.Id);
-                Assert.Equal(3, p.User3.Id);
-                Assert.Equal(4, p.User4.Id);
-                Assert.Equal(5, p.User5.Id);
-                Assert.Equal(6, p.User6.Id);
-                Assert.Equal(7, p.User7.Id);
-                Assert.Equal(8, p.User8.Id);
-                Assert.Equal(9, p.User9.Id);
-                Assert.Equal("User 1", p.User1.Name);
-                Assert.Equal("User 2", p.User2.Name);
-                Assert.Equal("User 3", p.User3.Name);
-                Assert.Equal("User 4", p.User4.Name);
-                Assert.Equal("User 5", p.User5.Name);
-                Assert.Equal("User 6", p.User6.Name);
-                Assert.Equal("User 7", p.User7.Name);
-                Assert.Equal("User 8", p.User8.Name);
-                Assert.Equal("User 9", p.User9.Name);
+                assertResult(data[0]);
+
+                data = (await connection.QueryAsync<ReviewBoard>(new CommandDefinition(sql, flags: CommandFlags.None), types, mapper).ConfigureAwait(false)).ToList();
+
+                assertResult(data[0]);
             }
             finally
             {

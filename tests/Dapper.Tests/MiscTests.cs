@@ -9,7 +9,7 @@ using System.Threading.Tasks;
 using Microsoft.CSharp.RuntimeBinder;
 using Xunit;
 
-#if NETCOREAPP3_1 || NET462 || NET472
+#if NET472
 namespace System.Runtime.CompilerServices
 {
     [EditorBrowsable(EditorBrowsableState.Never)]
@@ -538,7 +538,7 @@ insert #users16726709 values ('Fred','Bloggs') insert #users16726709 values ('To
             {
             }
 
-            // should not exception, since enumertated
+            // should not exception, since enumerated
             en = connection.Query("select 1 as one", buffered: false);
 
             Assert.True(gotException);
@@ -1357,6 +1357,51 @@ insert TPTable (Value) values (2), (568)");
             var results = await connection.QueryAsync<One, Two, (One,Two)>(@"SELECT 1 AS OID, 2 AS OID, 'Name' AS Name", (x,y) => (x,y), splitOn: "OID");
 
             Assert.Single(results);
+        }
+
+        private struct Issue1900_Foo
+        {
+            public int ID { get; set; }
+            public string? Name { get; set; }
+        }
+
+        [Fact]
+        public void Issue1900_NullableStruct_PopulatedRow()
+        {
+            const string sql = "SELECT 1 AS [ID], 'Something' AS [Name]";
+
+            var first = connection.QueryFirstOrDefault<Issue1900_Foo?>(sql);
+            Assert.NotNull(first);
+            Assert.Equal(1, first.Value.ID);
+            Assert.Equal("Something", first.Value.Name);
+
+            var single = connection.Query<Issue1900_Foo?>(sql).Single();
+            Assert.NotNull(single);
+            Assert.Equal(1, single.Value.ID);
+            Assert.Equal("Something", single.Value.Name);
+        }
+
+        [Fact]
+        public void Issue1900_NullableStruct_NoRows()
+        {
+            var row = connection.QueryFirstOrDefault<Issue1900_Foo?>("SELECT 1 AS [ID], 'Something' AS [Name] WHERE 1 = 0");
+            Assert.Null(row);
+        }
+
+        [Fact]
+        public async Task Issue1900_NullableStruct_PopulatedRow_Async()
+        {
+            var row = (await connection.QueryAsync<Issue1900_Foo?>("SELECT 1 AS [ID], 'Something' AS [Name]")).Single();
+            Assert.NotNull(row);
+            Assert.Equal(1, row.Value.ID);
+            Assert.Equal("Something", row.Value.Name);
+        }
+
+        [Fact]
+        public void Issue1900_NullableInt_Unchanged()
+        {
+            Assert.Equal(5, connection.QuerySingle<int?>("SELECT 5"));
+            Assert.Null(connection.QuerySingle<int?>("SELECT NULL"));
         }
 
         [Fact]
