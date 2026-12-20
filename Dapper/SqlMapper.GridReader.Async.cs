@@ -10,9 +10,7 @@ namespace Dapper
     public static partial class SqlMapper
     {
         public partial class GridReader
-#if NET5_0_OR_GREATER
             : IAsyncDisposable
-#endif
         {
             /// <summary>
             /// Read the next grid of results, returned as a dynamic object
@@ -161,11 +159,8 @@ namespace Dapper
 #endif
                     reader = null!;
                     onCompleted?.Invoke(state);
-#if NET5_0_OR_GREATER
+
                     await DisposeAsync();
-#else
-                    Dispose();
-#endif
                 }
             }
 
@@ -191,7 +186,7 @@ namespace Dapper
                 var deserializer = cache.Deserializer;
 
                 int hash = GetColumnHash(reader);
-                if (deserializer.Func is null || deserializer.Hash != hash)
+                if (deserializer is null || deserializer.Hash != hash)
                 {
                     deserializer = new DeserializerState(hash, GetDeserializer(type, reader, 0, -1, false));
                     cache.Deserializer = deserializer;
@@ -211,7 +206,7 @@ namespace Dapper
                     var deserializer = cache.Deserializer;
 
                     int hash = GetColumnHash(reader);
-                    if (deserializer.Func is null || deserializer.Hash != hash)
+                    if (deserializer is null || deserializer.Hash != hash)
                     {
                         deserializer = new DeserializerState(hash, GetDeserializer(type, reader, 0, -1, false));
                         cache.Deserializer = deserializer;
@@ -247,7 +242,6 @@ namespace Dapper
                 }
             }
 
-#if NET5_0_OR_GREATER
             /// <summary>
             /// Read the next grid of results.
             /// </summary>
@@ -267,35 +261,64 @@ namespace Dapper
 
             private async IAsyncEnumerable<T> ReadUnbufferedAsync<T>(int index, Func<DbDataReader, object> deserializer, [EnumeratorCancellation] CancellationToken cancel)
             {
+                bool faulted = false;
                 try
                 {
-                    while (index == ResultIndex && await reader!.ReadAsync(cancel).ConfigureAwait(false))
+                    while (index == ResultIndex)
                     {
-                        yield return ConvertTo<T>(deserializer(reader));
+                        T value;
+                        try
+                        {
+                            if (!await reader!.ReadAsync(cancel).ConfigureAwait(false)) break;
+                            value = ConvertTo<T>(deserializer(reader));
+                        }
+                        catch
+                        {
+                            faulted = true;
+                            throw;
+                        }
+                        yield return value;
                     }
                 }
                 finally // finally so that First etc progresses things even when multiple rows
                 {
-                    await OnAfterGridAsync(index).ConfigureAwait(false);
+                    try
+                    {
+                        await OnAfterGridAsync(index).ConfigureAwait(false);
+                    }
+                    catch when (faulted)
+                    {
+                        // Preserve the read or conversion error if advancing the grid also fails.
+                    }
                 }
             }
 
             /// <summary>
             /// Dispose the grid, closing and disposing both the underlying reader and command.
             /// </summary>
+#pragma warning disable CS1998 // Async method lacks 'await' operators and will run synchronously - for netfx version
             public async ValueTask DisposeAsync()
+#pragma warning restore CS1998 // Async method lacks 'await' operators and will run synchronously
             {
                 if (reader is not null)
                 {
                     if (!reader.IsClosed) Command?.Cancel();
+#if NET5_0_OR_GREATER
                     await reader.DisposeAsync();
+#else
+                    reader.Dispose();
+#endif
                     reader = null!;
                 }
                 if (Command is not null)
                 {
                     if (Command is DbCommand typed)
                     {
+#if NET5_0_OR_GREATER
                         await typed.DisposeAsync();
+#else
+                        typed.Dispose();
+#endif
                     }
                     else
                     {
@@ -305,7 +328,6 @@ namespace Dapper
                 }
                 GC.SuppressFinalize(this);
             }
-#endif
         }
     }
 }
