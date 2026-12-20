@@ -324,8 +324,11 @@ namespace Dapper
             var paramInfo = parameters[Clean(name)];
             var attachedParam = paramInfo.AttachedParam;
             object? val = attachedParam is null ? paramInfo.Value : attachedParam.Value;
-            if (val == DBNull.Value)
+            if (val is null || val == DBNull.Value)
             {
+                // some providers surface a null output parameter as a null
+                // Value rather than DBNull.Value; treat both the same rather
+                // than unboxing null to a value type (NullReferenceException)
                 if (default(T) is not null)
                 {
                     throw new ApplicationException("Attempting to cast a DBNull to a non nullable type! Note that out/return parameters will not have updated values until the data stream completes (after the 'foreach' for Query(..., buffered: false), or after the GridReader has been disposed for QueryMultiple)");
