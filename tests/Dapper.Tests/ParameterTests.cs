@@ -17,6 +17,8 @@ using System.Data.Entity.Spatial;
 using Microsoft.SqlServer.Types;
 #endif
 
+[assembly: CollectionBehavior(DisableTestParallelization = true)]
+
 namespace Dapper.Tests
 {
     [Collection(NonParallelDefinition.Name)] // because it creates SQL types that compete between the two providers
@@ -59,18 +61,39 @@ namespace Dapper.Tests
             }
         }
 
+        public readonly struct DbCustomParamStruct : SqlMapper.ICustomQueryParameter
+        {
+            private readonly IDbDataParameter _sqlParameter;
+
+            public DbCustomParamStruct(IDbDataParameter sqlParameter)
+            {
+                _sqlParameter = sqlParameter;
+            }
+
+            public void AddParameter(IDbCommand command, string name)
+            {
+                command.Parameters.Add(_sqlParameter);
+            }
+        }
+
         private static IEnumerable<IDataRecord> CreateSqlDataRecordList(IDbCommand command, IEnumerable<int> numbers)
         {
+#pragma warning disable CS0618 // Type or member is obsolete
             if (command is System.Data.SqlClient.SqlCommand) return CreateSqlDataRecordList_SD(numbers);
+#pragma warning restore CS0618 // Type or member is obsolete
             if (command is Microsoft.Data.SqlClient.SqlCommand) return CreateSqlDataRecordList_MD(numbers);
             throw new ArgumentException(nameof(command));
         }
         private static IEnumerable<IDataRecord> CreateSqlDataRecordList(IDbConnection connection, IEnumerable<int> numbers)
         {
+#pragma warning disable CS0618 // Type or member is obsolete
             if (connection is System.Data.SqlClient.SqlConnection) return CreateSqlDataRecordList_SD(numbers);
+#pragma warning restore CS0618 // Type or member is obsolete
             if (connection is Microsoft.Data.SqlClient.SqlConnection) return CreateSqlDataRecordList_MD(numbers);
             throw new ArgumentException(nameof(connection));
         }
+
+#pragma warning disable CS0618 // Type or member is obsolete
         private static List<Microsoft.SqlServer.Server.SqlDataRecord> CreateSqlDataRecordList_SD(IEnumerable<int> numbers)
         {
             var number_list = new List<Microsoft.SqlServer.Server.SqlDataRecord>();
@@ -88,6 +111,7 @@ namespace Dapper.Tests
 
             return number_list;
         }
+#pragma warning restore CS0618 // Type or member is obsolete
 
         private static List<Microsoft.Data.SqlClient.Server.SqlDataRecord> CreateSqlDataRecordList_MD(IEnumerable<int> numbers)
         {
@@ -147,6 +171,7 @@ namespace Dapper.Tests
 
         private static IDbDataParameter AddStructured(IDbCommand command, object value)
         {
+#pragma warning disable CS0618 // Type or member is obsolete
             if (command is System.Data.SqlClient.SqlCommand sdcmd)
             {
                 var p = sdcmd.Parameters.Add("integers", SqlDbType.Structured);
@@ -155,6 +180,7 @@ namespace Dapper.Tests
                 p.Value = value;
                 return p;
             }
+#pragma warning restore CS0618 // Type or member is obsolete
             else if (command is Microsoft.Data.SqlClient.SqlCommand mdcmd)
             {
                 var p = mdcmd.Parameters.Add("integers", SqlDbType.Structured);
@@ -497,11 +523,13 @@ namespace Dapper.Tests
 
                 // Variable type has to be IEnumerable<SqlDataRecord> for TypeHandler to kick in.
                 object args;
+#pragma warning disable CS0618 // Type or member is obsolete
                 if (connection is System.Data.SqlClient.SqlConnection)
                 {
                     IEnumerable<Microsoft.SqlServer.Server.SqlDataRecord> records = CreateSqlDataRecordList_SD(new int[] { 1, 2, 3 });
                     args = new { integers = records };
                 }
+#pragma warning restore CS0618 // Type or member is obsolete
                 else if (connection is Microsoft.Data.SqlClient.SqlConnection)
                 {
                     IEnumerable<Microsoft.Data.SqlClient.Server.SqlDataRecord> records = CreateSqlDataRecordList_MD(new int[] { 1, 2, 3 });
@@ -872,8 +900,23 @@ namespace Dapper.Tests
             Assert.Equal(123, result2.Foo);
             Assert.Equal("abc", result2.Bar);
         }
-        
-        
+
+        [Fact]
+        public void TestCustomParameterValueType()
+        {
+            // Value type (struct) ICustomQueryParameter previously caused a segfault
+            // because the IL emitted Callvirt on an unboxed struct (see #2189)
+            var args = new {
+                foo = new DbCustomParamStruct(Provider.CreateRawParameter("foo", 123)),
+                bar = "abc"
+            };
+            var result = connection.Query("select Foo=@foo, Bar=@bar", args).Single();
+            int foo = result.Foo;
+            string bar = result.Bar;
+            Assert.Equal(123, foo);
+            Assert.Equal("abc", bar);
+        }
+
         [Fact]
         public void TestDynamicParamNullSupport()
         {
@@ -883,6 +926,55 @@ namespace Dapper.Tests
             connection.Execute("select @b = null", p);
 
             Assert.Null(p.Get<int?>("@b"));
+        }
+
+        [Fact]
+        public void AddParameters_Command_AppliesBagAndLiterals()
+        {
+            // the identity-free overload: external tooling (e.g. build-time code generators)
+            // can apply a bag using the command's own text for query-specific handling
+            using var connection = GetClosedConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = "select @a + {=b}";
+
+            var args = new DynamicParameters();
+            args.Add("a", 1);
+            args.Add("b", 2);
+            args.AddParameters(command);
+
+            Assert.Equal("select @a + 2", command.CommandText); // literal replaced
+            // (note the literal member is still attached as a parameter too - unused, but
+            // that matches what the bag does under vanilla execution)
+            var p = Assert.IsAssignableFrom<IDbDataParameter>(command.Parameters[0]);
+            Assert.Equal("a", p.ParameterName);
+            Assert.Equal(1, p.Value);
+            Assert.Equal(2, command.Parameters.Count);
+        }
+
+        [Fact]
+        public void AddParameters_Command_DispatchesViaInterface()
+        {
+            // a subclass that hides AddParameters and re-implements IDynamicParameters
+            // (the DynamicParameterWithIntTVP pattern) must still get its version called
+            using var connection = GetClosedConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = "select @a";
+
+            var args = new HidingBag();
+            args.Add("a", 1);
+            args.AddParameters(command);
+
+            Assert.True(args.CustomRan);
+        }
+
+        private class HidingBag : DynamicParameters, SqlMapper.IDynamicParameters
+        {
+            public bool CustomRan { get; private set; }
+            public new void AddParameters(IDbCommand command, SqlMapper.Identity identity)
+            {
+                base.AddParameters(command, identity);
+                CustomRan = true;
+            }
         }
 
         [Fact]
@@ -1294,6 +1386,27 @@ SELECT value FROM @table WHERE value IN @myIds";
             connection.Query("SELECT @param1", parameters);
         }
 
+        private sealed class ParametersWithNonPublicGetters
+        {
+            public int Id { get; } = 42;
+            public int PrivateGetter { private get; set; }
+            public int SetOnly { set { } }
+        }
+
+        [Fact]
+        public void AddParameters_Command_IgnoresPropertiesWithoutPublicGetters()
+        {
+            using var connection = GetClosedConnection();
+            using var command = connection.CreateCommand();
+            command.CommandType = CommandType.StoredProcedure;
+            command.CommandText = "TestProcedure";
+
+            new DynamicParameters(new ParametersWithNonPublicGetters()).AddParameters(command);
+
+            Assert.Single(command.Parameters);
+            Assert.Equal(42, command.Parameters["Id"].Value);
+        }
+
         [Fact]
         public void TestParameterWithIndexer()
         {
@@ -1655,10 +1768,12 @@ create table #Issue1907 (
                     {
                         recvValue = msReader.GetSqlDecimal(1);
                     }
+#pragma warning disable CS0618 // Type or member is obsolete
                     else if (reader is System.Data.SqlClient.SqlDataReader sdReader)
                     {
                         recvValue = sdReader.GetSqlDecimal(1);
                     }
+#pragma warning restore CS0618 // Type or member is obsolete
                     else
                     {
                         throw new InvalidOperationException($"unexpected reader type: {reader.GetType().FullName}");

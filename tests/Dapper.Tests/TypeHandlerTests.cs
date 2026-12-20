@@ -28,12 +28,18 @@ namespace Dapper.Tests
 
             SqlMapper.PurgeQueryCache();
 
-            SqlMapper.AddTypeMap(typeof(string), DbType.AnsiString, true); // Change Default String Handling to AnsiString
-            var result02 = connection.Query<string>(sql, param).FirstOrDefault();
-            Assert.Equal("varchar", result02);
+            SqlMapper.AddTypeMap(typeof(string), DbType.AnsiString, false); // Change Default String Handling to AnsiString
+            try
+            {
+                var result02 = connection.Query<string>(sql, param).FirstOrDefault();
+                Assert.Equal("varchar", result02);
 
-            SqlMapper.PurgeQueryCache();
-            SqlMapper.AddTypeMap(typeof(string), DbType.String, true);  // Restore Default to Unicode String
+                SqlMapper.PurgeQueryCache();
+            }
+            finally
+            {
+                SqlMapper.AddTypeMap(typeof(string), DbType.String, false); // Restore Default to Unicode String
+            }
         }
 
         [Fact]
@@ -46,13 +52,18 @@ namespace Dapper.Tests
             Assert.Equal("nvarchar", result01);
 
             SqlMapper.PurgeQueryCache();
+            SqlMapper.AddTypeMap(typeof(string), DbType.AnsiString, false); // Change Default String Handling to AnsiString
+            try
+            {
+                var result02 = connection.QueryFirstOrDefault<string>(sql, param);
+                Assert.Equal("varchar", result02);
 
-            SqlMapper.AddTypeMap(typeof(string), DbType.AnsiString, true); // Change Default String Handling to AnsiString
-            var result02 = connection.QueryFirstOrDefault<string>(sql, param);
-            Assert.Equal("varchar", result02);
-
-            SqlMapper.PurgeQueryCache();
-            SqlMapper.AddTypeMap(typeof(string), DbType.String, true);  // Restore Default to Unicode String
+                SqlMapper.PurgeQueryCache();
+            }
+            finally
+            {
+                SqlMapper.AddTypeMap(typeof(string), DbType.String, false); // Restore Default to Unicode String
+            }
         }
 
         [Fact]
@@ -643,7 +654,7 @@ namespace Dapper.Tests
         {
             Guid guid = Guid.Parse("cf0ef7ac-b6fe-4e24-aeda-a2b45bb5654e");
             var ex = Assert.ThrowsAny<Exception>(() => connection.Query<Issue149_Person>("select @guid as Id", new { guid }).First());
-            Assert.Equal("Error parsing column 0 (Id=n/a - Unable to cast object of type 'System.Guid' to type 'System.String'.)", ex.Message);
+            Assert.Equal("Error parsing column 0 (Id=cf0ef7ac-b6fe-4e24-aeda-a2b45bb5654e - Guid)", ex.Message);
         }
 
         public class Issue149_Person { public string? Id { get; set; } }
@@ -738,6 +749,41 @@ namespace Dapper.Tests
 
             public string SomeValue { get; }
             public Blarg SomeBlargValue { get; }
+        }
+
+        [Fact]
+        public void Issue1900_HandlerRegisteredNullableStruct_Unchanged()
+        {
+            Issue1900_PointHandler.Register();
+
+            var row = connection.Query<Issue1900_Point?>("SELECT 5").Single();
+
+            Assert.Equal(new Issue1900_Point(5), row);
+            Assert.Equal(typeof(Issue1900_Point?), Issue1900_PointHandler.LastDestinationType); // handler still sees T?, not T
+        }
+
+        public readonly struct Issue1900_Point
+        {
+            public Issue1900_Point(int value) => Value = value;
+            public int Value { get; }
+        }
+
+        public class Issue1900_PointHandler : SqlMapper.ITypeHandler
+        {
+            public static void Register() => SqlMapper.AddTypeHandler(typeof(Issue1900_Point), Instance);
+            private Issue1900_PointHandler() { }
+            private static readonly Issue1900_PointHandler Instance = new();
+            public static Type? LastDestinationType { get; private set; }
+
+            object? SqlMapper.ITypeHandler.Parse(Type destinationType, object value)
+            {
+                LastDestinationType = destinationType;
+                Assert.IsType<int>(value); // checking not DbNull etc
+                return new Issue1900_Point((int)value);
+            }
+
+            void SqlMapper.ITypeHandler.SetValue(IDbDataParameter parameter, object value)
+                => parameter.Value = value is Issue1900_Point point ? point.Value : value;
         }
 
         [Theory]
@@ -863,6 +909,57 @@ namespace Dapper.Tests
             public bool Equals(Issue1959_Raw other)
                 => other.Value == Value;
             public override string ToString() => Value.ToString();
+        }
+    }
+
+    [Collection(NonParallelDefinition.Name)]
+    public class TypeHandlerLateRegistrationTests
+    {
+        public class LateHandled
+        {
+            public string? Value { get; set; }
+        }
+
+        private class LateHandledRow
+        {
+            public LateHandled? X { get; set; }
+        }
+
+        private class LateHandledHandler : SqlMapper.TypeHandler<LateHandled>
+        {
+            public override LateHandled Parse(object value) => new LateHandled { Value = (string)value };
+            public override void SetValue(IDbDataParameter parameter, LateHandled? value) => parameter.Value = value?.Value;
+        }
+
+        [Fact] // a handler registered after a deserializer has been compiled (and cached) for the
+        // containing type must still be honored: registration purges the compiled caches
+        public void AddTypeHandler_AfterDeserializerCompiled_IsHonored()
+        {
+            try
+            {
+                using (var r1 = new TypeMappingRegressionTests.SingleRowDataReader(
+                    ["X"], [typeof(string)], [DBNull.Value]))
+                {
+                    var parser = r1.GetRowParser<LateHandledRow>();
+                    r1.Read();
+                    // compiles and caches a deserializer while no handler is registered
+                    Assert.Null(parser(r1).X);
+                }
+
+                SqlMapper.AddTypeHandler(new LateHandledHandler());
+
+                using (var r2 = new TypeMappingRegressionTests.SingleRowDataReader(
+                    ["X"], [typeof(string)], ["abc"]))
+                {
+                    var parser = r2.GetRowParser<LateHandledRow>();
+                    r2.Read();
+                    Assert.Equal("abc", parser(r2).X?.Value);
+                }
+            }
+            finally
+            {
+                SqlMapper.ResetTypeHandlers();
+            }
         }
     }
 }
