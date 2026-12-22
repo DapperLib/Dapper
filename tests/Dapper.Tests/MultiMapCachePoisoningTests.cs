@@ -14,7 +14,7 @@ using Xunit;
 namespace Dapper.Tests
 {
     [Collection("MultiMapCachePoisoning")]
-    public sealed class MultiMapCachePoisoningTests
+    public sealed partial class MultiMapCachePoisoningTests
     {
         private sealed class Foo { public int Id { get; set; } }
         private sealed class Bar { public int OtherId { get; set; } }
@@ -123,8 +123,10 @@ namespace Dapper.Tests
 
         // minimal in-memory ADO provider (no database). ConnectionString is a fixed constant so
         // both passes produce the same Dapper Identity (which keys on it) and share a cache entry.
-        private sealed class FakeConnection : DbConnection
+        public sealed class FakeConnection : DbConnection
         {
+            public int CreatedCommands, DisposedCommands;
+            public Exception? InitializationError, CommandTextError, DisposalError, ExecutionError;
             public Action? OnExecute { get; set; }
             public string? LastCommandText { get; private set; }
             public int LastParameterCount { get; private set; }
@@ -144,15 +146,33 @@ namespace Dapper.Tests
             public override void Close() { }
             public override void Open() { }
             protected override DbTransaction BeginDbTransaction(IsolationLevel il) => throw new NotSupportedException();
-            protected override DbCommand CreateDbCommand() => new FakeCommand(this);
+            protected override DbCommand CreateDbCommand()
+            {
+                CreatedCommands++;
+                return new FakeCommand(this);
+            }
         }
 
-        private sealed class FakeCommand : DbCommand
+        public sealed class FakeCommand : DbCommand
         {
             private readonly FakeConnection _conn;
             private readonly FakeParameterCollection _params = new();
             public FakeCommand(FakeConnection conn) { _conn = conn; DbConnection = conn; }
-            public override string CommandText { get; set; } = "";
+            private string commandText = "";
+            public override string CommandText
+            {
+                get => commandText;
+                set
+                {
+                    if (_conn.CommandTextError is not null) throw _conn.CommandTextError;
+                    commandText = value;
+                }
+            }
+            public bool BindByName
+            {
+                get => true;
+                set { if (_conn.InitializationError is not null) throw _conn.InitializationError; }
+            }
             public override int CommandTimeout { get; set; }
             public override CommandType CommandType { get; set; }
             public override bool DesignTimeVisible { get; set; }
@@ -161,7 +181,20 @@ namespace Dapper.Tests
             protected override DbParameterCollection DbParameterCollection => _params;
             protected override DbTransaction? DbTransaction { get; set; }
             public override void Cancel() { }
-            public override int ExecuteNonQuery() => 0;
+            public override int ExecuteNonQuery()
+            {
+                if (_conn.ExecutionError is not null) throw _conn.ExecutionError;
+                return 0;
+            }
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                {
+                    _conn.DisposedCommands++;
+                    if (_conn.DisposalError is not null) throw _conn.DisposalError;
+                }
+                base.Dispose(disposing);
+            }
             public override object? ExecuteScalar() => null;
             public override void Prepare() { }
             protected override DbParameter CreateDbParameter() => new FakeParameter();
