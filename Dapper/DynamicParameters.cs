@@ -238,10 +238,11 @@ namespace Dapper
                 var isCustomQueryParameter = val is SqlMapper.ICustomQueryParameter;
 
                 SqlMapper.ITypeHandler? handler = null;
-                if (dbType is null && val is not null && !isCustomQueryParameter)
+                if (val is not null && !isCustomQueryParameter)
                 {
 #pragma warning disable 618
-                    dbType = SqlMapper.LookupDbType(val.GetType(), name, true, out handler);
+                    var inferredDbType = SqlMapper.LookupDbType(val.GetType(), name, dbType is null, out handler);
+                    dbType ??= inferredDbType;
 #pragma warning disable 618
                 }
                 if (isCustomQueryParameter)
