@@ -17,6 +17,103 @@ namespace Dapper.Tests
 
     public abstract class TypeHandlerTests<TProvider> : TestBase<TProvider> where TProvider : DatabaseProvider
     {
+        [Theory]
+        [InlineData(null, false, false)]
+        [InlineData(null, true, false)]
+        [InlineData(DbType.String, false, false)]
+        [InlineData(DbType.String, true, false)]
+        [InlineData(DbType.AnsiString, false, false)]
+        [InlineData(DbType.AnsiString, true, false)]
+        [InlineData(DbType.String, false, true)]
+        [InlineData(DbType.String, true, true)]
+        public async System.Threading.Tasks.Task Issue275_ExplicitDbTypeStillUsesCustomHandler(DbType? dbType, bool async, bool overrideDbType)
+        {
+            var handler = new ExplicitDbTypeHandler { OverrideDbType = overrideDbType };
+            SqlMapper.AddTypeHandler(handler);
+            try
+            {
+                var parameters = new DynamicParameters();
+                parameters.Add("value", new ExplicitDbTypeValue { Text = "hello" }, dbType,
+                    ParameterDirection.InputOutput, size: 30, precision: 10, scale: 2);
+                const string sql = "set @value = @value + '!'";
+                if (async) await connection.ExecuteAsync(sql, parameters);
+                else connection.Execute(sql, parameters);
+
+                Assert.Equal("hello!", parameters.Get<string>("value"));
+                Assert.Equal(1, handler.Calls);
+                Assert.Equal(dbType ?? DbType.Object, handler.DbTypeBeforeSetValue);
+                Assert.Equal(ParameterDirection.InputOutput, handler.DirectionBeforeSetValue);
+                Assert.Equal(30, handler.SizeBeforeSetValue);
+                Assert.Equal((byte)10, handler.PrecisionBeforeSetValue);
+                Assert.Equal((byte)2, handler.ScaleBeforeSetValue);
+                Assert.Equal(overrideDbType ? DbType.AnsiString : dbType ?? DbType.String, handler.Parameter!.DbType);
+            }
+            finally
+            {
+                SqlMapper.AddTypeHandler(typeof(ExplicitDbTypeValue), null!);
+            }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async System.Threading.Tasks.Task Issue275_ExplicitDbTypePreservesOtherParameterPaths(bool async)
+        {
+            SqlMapper.AddTypeHandler(new IgnoredIntHandler());
+            try
+            {
+                var parameters = new DynamicParameters();
+                parameters.Add("native", 123, DbType.Int32);
+                parameters.Add("missing", null, DbType.String);
+                parameters.Add("dbnull", DBNull.Value, DbType.String);
+                parameters.Add("custom", new DbString { Value = "abc", IsAnsi = true }, DbType.Object);
+                const string sql = "select cast(@native as varchar(10)) + '|' + coalesce(@missing, 'NULL') + '|' + coalesce(@dbnull, 'NULL') + '|' + @custom";
+                var result = async ? await connection.QuerySingleAsync<string>(sql, parameters)
+                    : connection.QuerySingle<string>(sql, parameters);
+                Assert.Equal("123|NULL|NULL|abc", result);
+            }
+            finally
+            {
+                SqlMapper.AddTypeHandler(typeof(int), null!);
+            }
+        }
+
+        private sealed class IgnoredIntHandler : SqlMapper.TypeHandler<int>
+        {
+            public override int Parse(object value) => throw new NotSupportedException();
+            public override void SetValue(IDbDataParameter parameter, int value)
+                => throw new InvalidOperationException("Built-in type mapping should take precedence over this handler");
+        }
+
+        private sealed class ExplicitDbTypeValue
+        {
+            public string Text { get; set; } = "";
+        }
+
+        private sealed class ExplicitDbTypeHandler : SqlMapper.TypeHandler<ExplicitDbTypeValue>
+        {
+            public bool OverrideDbType;
+            public int Calls, SizeBeforeSetValue;
+            public byte PrecisionBeforeSetValue, ScaleBeforeSetValue;
+            public DbType DbTypeBeforeSetValue;
+            public ParameterDirection DirectionBeforeSetValue;
+            public IDbDataParameter? Parameter;
+            public override ExplicitDbTypeValue Parse(object value) => throw new NotSupportedException();
+            public override void SetValue(IDbDataParameter parameter, ExplicitDbTypeValue? value)
+            {
+                Calls++;
+                Parameter = parameter;
+                DbTypeBeforeSetValue = parameter.DbType;
+                DirectionBeforeSetValue = parameter.Direction;
+                SizeBeforeSetValue = parameter.Size;
+                PrecisionBeforeSetValue = parameter.Precision;
+                ScaleBeforeSetValue = parameter.Scale;
+                if (OverrideDbType) parameter.DbType = DbType.AnsiString;
+                else if (parameter.DbType == DbType.Object) parameter.DbType = DbType.String;
+                parameter.Value = value!.Text;
+            }
+        }
+
         [Fact]
         public void TestChangingDefaultStringTypeMappingToAnsiString()
         {
