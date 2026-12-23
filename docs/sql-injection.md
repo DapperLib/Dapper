@@ -39,7 +39,7 @@ connection.Query<User>("select * from Users where Name = @Name", new { Name = na
 
 The same call returns no rows for that input.
 
-Parameters can come from an anonymous type, a POCO, or a `DynamicParameters` instance. Prefer an anonymous type almost every time: Dapper only sends the members that the SQL actually uses and omits the rest, so passing extra members does no harm. Reserve `DynamicParameters` for cases that need it, such as output parameters or values added conditionally while the SQL is assembled in pieces:
+Parameters can come from an anonymous type, a POCO, or a `DynamicParameters` instance. Prefer an anonymous type almost every time: for ordinary SQL text, Dapper only sends the members that the SQL actually uses and omits the rest, so passing extra members does no harm. (Stored procedures are the exception: every member is sent as a parameter, so pass only the ones the procedure expects.) Reserve `DynamicParameters` for cases that need it, such as output parameters or values added conditionally while the SQL is assembled in pieces:
 
 ```csharp
 var sql = "select * from Users where 1 = 1";
