@@ -25,6 +25,7 @@ namespace Dapper
 
         private sealed class Clauses : List<Clause>
         {
+            private static readonly Regex _or = new Regex(@"\bOR\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             private readonly string _joiner, _prefix, _postfix;
 
             public Clauses(string joiner, string prefix = "", string postfix = "")
@@ -42,15 +43,19 @@ namespace Dapper
                     ? _prefix +
                       string.Join(_joiner,
                           this.Where(a => !a.IsInclusive)
-                              .Select(c => c.Sql)
+                              .Select(GetSql)
                               .Union(new[]
                               {
                                   " ( " +
                                   string.Join(" OR ", this.Where(a => a.IsInclusive).Select(c => c.Sql)) +
                                   " ) "
                               })) + _postfix
-                    : _prefix + string.Join(_joiner, this.Select(c => c.Sql)) + _postfix;
+                    : _prefix + string.Join(_joiner, this.Select(GetSql)) + _postfix;
             }
+
+            // AND binds tighter than OR, so a clause containing OR needs brackets when joined to others with AND
+            private string GetSql(Clause clause) =>
+                Count > 1 && _joiner.Trim() == "AND" && _or.IsMatch(clause.Sql) ? "(" + clause.Sql + ")" : clause.Sql;
         }
 
         public class Template
