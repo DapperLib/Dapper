@@ -128,6 +128,7 @@ namespace Dapper.Tests
             public int CreatedCommands, DisposedCommands;
             public Exception? InitializationError, CommandTextError, DisposalError, ExecutionError;
             public Action? OnExecute { get; set; }
+            public Func<CommandBehavior, DbDataReader>? CreateReader { get; set; }
             public string? LastCommandText { get; private set; }
             public int LastParameterCount { get; private set; }
             internal void Executed(string commandText, int parameterCount)
@@ -202,7 +203,7 @@ namespace Dapper.Tests
             {
                 // capture what would hit the server (SQL + bound parameter count) + fire the hook
                 _conn.Executed(CommandText, _params.Count);
-                return new SchemaReader();
+                return _conn.CreateReader?.Invoke(behavior) ?? new SchemaReader();
             }
         }
 

@@ -16,6 +16,7 @@ namespace Dapper
             public readonly int Hash;
             public readonly Func<DbDataReader, object> Func;
             public readonly Func<DbDataReader, object>[]? OtherDeserializers;
+            public bool HasOnlyShortColumns { get; set; }
 
             public DeserializerState(int hash, Func<DbDataReader, object> func, Func<DbDataReader, object>[]? otherDeserializers = null)
             {

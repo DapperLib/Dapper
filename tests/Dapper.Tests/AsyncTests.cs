@@ -856,6 +856,30 @@ select 42", p, flags: CommandFlags.Buffered)).ConfigureAwait(false)).Single();
             Assert.Equal(42, result);
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task TestSupportForDynamicParametersOutputExpressions_MultiMap_BufferedAsync(bool typeArray)
+        {
+            var bob = new Person { Name = "bob", PersonId = 1 };
+
+            var p = new DynamicParameters(bob);
+            p.Output(bob, b => b.PersonId);
+            p.Output(bob, b => b.Occupation);
+
+            const string sql = @"
+select 1 as id, 'abc' as name, 2 as id, 'def' as name
+SET @Occupation = 'grillmaster'
+SET @PersonId = @PersonId + 1";
+            var result = typeArray
+                ? await connection.QueryAsync(sql, new[] { typeof(Product), typeof(Category) }, values => ((Category)values[1]).Name, p).ConfigureAwait(false)
+                : await connection.QueryAsync<Product, Category, string?>(sql, (_, cat) => cat.Name, p).ConfigureAwait(false);
+
+            Assert.Equal("def", result.Single());
+            Assert.Equal("grillmaster", bob.Occupation);
+            Assert.Equal(2, bob.PersonId);
+        }
+
         [Fact]
         public async Task TestSupportForDynamicParametersOutputExpressions_Query_NonBufferedAsync()
         {
