@@ -1349,6 +1349,205 @@ namespace Dapper
             return QueryUnbufferedAsync<T>(cnn, typeof(T), new CommandDefinition(sql, param, transaction, commandTimeout, commandType, CommandFlags.None, default));
         }
 
+        /// <summary>
+        /// Perform an asynchronous, unbuffered multi-mapping query with 2 input types, using <see cref="IAsyncEnumerable{T}"/>.
+        /// This returns a single type, combined from the raw types via <paramref name="map"/>.
+        /// </summary>
+        /// <typeparam name="TFirst">The first type in the recordset.</typeparam>
+        /// <typeparam name="TSecond">The second type in the recordset.</typeparam>
+        /// <typeparam name="TReturn">The combined type to return.</typeparam>
+        /// <param name="cnn">The connection to query on.</param>
+        /// <param name="sql">The SQL to execute for this query.</param>
+        /// <param name="map">The function to map row types to the return type.</param>
+        /// <param name="param">The parameters to use for this query.</param>
+        /// <param name="transaction">The transaction to use for this query.</param>
+        /// <param name="splitOn">The field we should split and read the second object from (default: "Id").</param>
+        /// <param name="commandTimeout">Number of seconds before command execution timeout.</param>
+        /// <param name="commandType">Is it a stored proc or a batch?</param>
+        /// <returns>A sequence of <typeparamref name="TReturn"/>, read from the database as it is enumerated.</returns>
+        [System.Diagnostics.CodeAnalysis.SuppressMessage("ApiDesign", "RS0026:Do not add multiple public overloads with optional parameters", Justification = "Consistency with the existing multi-map overloads")]
+        public static IAsyncEnumerable<TReturn> QueryUnbufferedAsync<TFirst, TSecond, TReturn>(this DbConnection cnn, string sql, Func<TFirst, TSecond, TReturn> map, object? param = null, DbTransaction? transaction = null, string splitOn = "Id", int? commandTimeout = null, CommandType? commandType = null)
+        {
+            // cancellation is expressed via WithCancellation on the iterator
+            var command = new CommandDefinition(sql, param, transaction, commandTimeout, commandType, CommandFlags.None, default);
+            return MultiMapUnbufferedAsync(cnn, command, splitOn,
+                new Identity<TFirst, TSecond, DontMap, DontMap, DontMap, DontMap, DontMap>(command.CommandText, command.CommandTypeDirect, cnn, typeof(TFirst), param?.GetType()),
+                (deserializer, others) => GenerateMapper<TFirst, TSecond, DontMap, DontMap, DontMap, DontMap, DontMap, TReturn>(deserializer, others, map));
+        }
+
+        /// <summary>
+        /// Perform an asynchronous, unbuffered multi-mapping query with 3 input types, using <see cref="IAsyncEnumerable{T}"/>.
+        /// This returns a single type, combined from the raw types via <paramref name="map"/>.
+        /// </summary>
+        /// <typeparam name="TFirst">The first type in the recordset.</typeparam>
+        /// <typeparam name="TSecond">The second type in the recordset.</typeparam>
+        /// <typeparam name="TThird">The third type in the recordset.</typeparam>
+        /// <typeparam name="TReturn">The combined type to return.</typeparam>
+        /// <param name="cnn">The connection to query on.</param>
+        /// <param name="sql">The SQL to execute for this query.</param>
+        /// <param name="map">The function to map row types to the return type.</param>
+        /// <param name="param">The parameters to use for this query.</param>
+        /// <param name="transaction">The transaction to use for this query.</param>
+        /// <param name="splitOn">The field we should split and read the second object from (default: "Id").</param>
+        /// <param name="commandTimeout">Number of seconds before command execution timeout.</param>
+        /// <param name="commandType">Is it a stored proc or a batch?</param>
+        /// <returns>A sequence of <typeparamref name="TReturn"/>, read from the database as it is enumerated.</returns>
+        [System.Diagnostics.CodeAnalysis.SuppressMessage("ApiDesign", "RS0026:Do not add multiple public overloads with optional parameters", Justification = "Consistency with the existing multi-map overloads")]
+        public static IAsyncEnumerable<TReturn> QueryUnbufferedAsync<TFirst, TSecond, TThird, TReturn>(this DbConnection cnn, string sql, Func<TFirst, TSecond, TThird, TReturn> map, object? param = null, DbTransaction? transaction = null, string splitOn = "Id", int? commandTimeout = null, CommandType? commandType = null)
+        {
+            // cancellation is expressed via WithCancellation on the iterator
+            var command = new CommandDefinition(sql, param, transaction, commandTimeout, commandType, CommandFlags.None, default);
+            return MultiMapUnbufferedAsync(cnn, command, splitOn,
+                new Identity<TFirst, TSecond, TThird, DontMap, DontMap, DontMap, DontMap>(command.CommandText, command.CommandTypeDirect, cnn, typeof(TFirst), param?.GetType()),
+                (deserializer, others) => GenerateMapper<TFirst, TSecond, TThird, DontMap, DontMap, DontMap, DontMap, TReturn>(deserializer, others, map));
+        }
+
+        /// <summary>
+        /// Perform an asynchronous, unbuffered multi-mapping query with 4 input types, using <see cref="IAsyncEnumerable{T}"/>.
+        /// This returns a single type, combined from the raw types via <paramref name="map"/>.
+        /// </summary>
+        /// <typeparam name="TFirst">The first type in the recordset.</typeparam>
+        /// <typeparam name="TSecond">The second type in the recordset.</typeparam>
+        /// <typeparam name="TThird">The third type in the recordset.</typeparam>
+        /// <typeparam name="TFourth">The fourth type in the recordset.</typeparam>
+        /// <typeparam name="TReturn">The combined type to return.</typeparam>
+        /// <param name="cnn">The connection to query on.</param>
+        /// <param name="sql">The SQL to execute for this query.</param>
+        /// <param name="map">The function to map row types to the return type.</param>
+        /// <param name="param">The parameters to use for this query.</param>
+        /// <param name="transaction">The transaction to use for this query.</param>
+        /// <param name="splitOn">The field we should split and read the second object from (default: "Id").</param>
+        /// <param name="commandTimeout">Number of seconds before command execution timeout.</param>
+        /// <param name="commandType">Is it a stored proc or a batch?</param>
+        /// <returns>A sequence of <typeparamref name="TReturn"/>, read from the database as it is enumerated.</returns>
+        [System.Diagnostics.CodeAnalysis.SuppressMessage("ApiDesign", "RS0026:Do not add multiple public overloads with optional parameters", Justification = "Consistency with the existing multi-map overloads")]
+        public static IAsyncEnumerable<TReturn> QueryUnbufferedAsync<TFirst, TSecond, TThird, TFourth, TReturn>(this DbConnection cnn, string sql, Func<TFirst, TSecond, TThird, TFourth, TReturn> map, object? param = null, DbTransaction? transaction = null, string splitOn = "Id", int? commandTimeout = null, CommandType? commandType = null)
+        {
+            // cancellation is expressed via WithCancellation on the iterator
+            var command = new CommandDefinition(sql, param, transaction, commandTimeout, commandType, CommandFlags.None, default);
+            return MultiMapUnbufferedAsync(cnn, command, splitOn,
+                new Identity<TFirst, TSecond, TThird, TFourth, DontMap, DontMap, DontMap>(command.CommandText, command.CommandTypeDirect, cnn, typeof(TFirst), param?.GetType()),
+                (deserializer, others) => GenerateMapper<TFirst, TSecond, TThird, TFourth, DontMap, DontMap, DontMap, TReturn>(deserializer, others, map));
+        }
+
+        /// <summary>
+        /// Perform an asynchronous, unbuffered multi-mapping query with 5 input types, using <see cref="IAsyncEnumerable{T}"/>.
+        /// This returns a single type, combined from the raw types via <paramref name="map"/>.
+        /// </summary>
+        /// <typeparam name="TFirst">The first type in the recordset.</typeparam>
+        /// <typeparam name="TSecond">The second type in the recordset.</typeparam>
+        /// <typeparam name="TThird">The third type in the recordset.</typeparam>
+        /// <typeparam name="TFourth">The fourth type in the recordset.</typeparam>
+        /// <typeparam name="TFifth">The fifth type in the recordset.</typeparam>
+        /// <typeparam name="TReturn">The combined type to return.</typeparam>
+        /// <param name="cnn">The connection to query on.</param>
+        /// <param name="sql">The SQL to execute for this query.</param>
+        /// <param name="map">The function to map row types to the return type.</param>
+        /// <param name="param">The parameters to use for this query.</param>
+        /// <param name="transaction">The transaction to use for this query.</param>
+        /// <param name="splitOn">The field we should split and read the second object from (default: "Id").</param>
+        /// <param name="commandTimeout">Number of seconds before command execution timeout.</param>
+        /// <param name="commandType">Is it a stored proc or a batch?</param>
+        /// <returns>A sequence of <typeparamref name="TReturn"/>, read from the database as it is enumerated.</returns>
+        [System.Diagnostics.CodeAnalysis.SuppressMessage("ApiDesign", "RS0026:Do not add multiple public overloads with optional parameters", Justification = "Consistency with the existing multi-map overloads")]
+        public static IAsyncEnumerable<TReturn> QueryUnbufferedAsync<TFirst, TSecond, TThird, TFourth, TFifth, TReturn>(this DbConnection cnn, string sql, Func<TFirst, TSecond, TThird, TFourth, TFifth, TReturn> map, object? param = null, DbTransaction? transaction = null, string splitOn = "Id", int? commandTimeout = null, CommandType? commandType = null)
+        {
+            // cancellation is expressed via WithCancellation on the iterator
+            var command = new CommandDefinition(sql, param, transaction, commandTimeout, commandType, CommandFlags.None, default);
+            return MultiMapUnbufferedAsync(cnn, command, splitOn,
+                new Identity<TFirst, TSecond, TThird, TFourth, TFifth, DontMap, DontMap>(command.CommandText, command.CommandTypeDirect, cnn, typeof(TFirst), param?.GetType()),
+                (deserializer, others) => GenerateMapper<TFirst, TSecond, TThird, TFourth, TFifth, DontMap, DontMap, TReturn>(deserializer, others, map));
+        }
+
+        /// <summary>
+        /// Perform an asynchronous, unbuffered multi-mapping query with 6 input types, using <see cref="IAsyncEnumerable{T}"/>.
+        /// This returns a single type, combined from the raw types via <paramref name="map"/>.
+        /// </summary>
+        /// <typeparam name="TFirst">The first type in the recordset.</typeparam>
+        /// <typeparam name="TSecond">The second type in the recordset.</typeparam>
+        /// <typeparam name="TThird">The third type in the recordset.</typeparam>
+        /// <typeparam name="TFourth">The fourth type in the recordset.</typeparam>
+        /// <typeparam name="TFifth">The fifth type in the recordset.</typeparam>
+        /// <typeparam name="TSixth">The sixth type in the recordset.</typeparam>
+        /// <typeparam name="TReturn">The combined type to return.</typeparam>
+        /// <param name="cnn">The connection to query on.</param>
+        /// <param name="sql">The SQL to execute for this query.</param>
+        /// <param name="map">The function to map row types to the return type.</param>
+        /// <param name="param">The parameters to use for this query.</param>
+        /// <param name="transaction">The transaction to use for this query.</param>
+        /// <param name="splitOn">The field we should split and read the second object from (default: "Id").</param>
+        /// <param name="commandTimeout">Number of seconds before command execution timeout.</param>
+        /// <param name="commandType">Is it a stored proc or a batch?</param>
+        /// <returns>A sequence of <typeparamref name="TReturn"/>, read from the database as it is enumerated.</returns>
+        [System.Diagnostics.CodeAnalysis.SuppressMessage("ApiDesign", "RS0026:Do not add multiple public overloads with optional parameters", Justification = "Consistency with the existing multi-map overloads")]
+        public static IAsyncEnumerable<TReturn> QueryUnbufferedAsync<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TReturn>(this DbConnection cnn, string sql, Func<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TReturn> map, object? param = null, DbTransaction? transaction = null, string splitOn = "Id", int? commandTimeout = null, CommandType? commandType = null)
+        {
+            // cancellation is expressed via WithCancellation on the iterator
+            var command = new CommandDefinition(sql, param, transaction, commandTimeout, commandType, CommandFlags.None, default);
+            return MultiMapUnbufferedAsync(cnn, command, splitOn,
+                new Identity<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, DontMap>(command.CommandText, command.CommandTypeDirect, cnn, typeof(TFirst), param?.GetType()),
+                (deserializer, others) => GenerateMapper<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, DontMap, TReturn>(deserializer, others, map));
+        }
+
+        /// <summary>
+        /// Perform an asynchronous, unbuffered multi-mapping query with 7 input types, using <see cref="IAsyncEnumerable{T}"/>.
+        /// This returns a single type, combined from the raw types via <paramref name="map"/>.
+        /// </summary>
+        /// <typeparam name="TFirst">The first type in the recordset.</typeparam>
+        /// <typeparam name="TSecond">The second type in the recordset.</typeparam>
+        /// <typeparam name="TThird">The third type in the recordset.</typeparam>
+        /// <typeparam name="TFourth">The fourth type in the recordset.</typeparam>
+        /// <typeparam name="TFifth">The fifth type in the recordset.</typeparam>
+        /// <typeparam name="TSixth">The sixth type in the recordset.</typeparam>
+        /// <typeparam name="TSeventh">The seventh type in the recordset.</typeparam>
+        /// <typeparam name="TReturn">The combined type to return.</typeparam>
+        /// <param name="cnn">The connection to query on.</param>
+        /// <param name="sql">The SQL to execute for this query.</param>
+        /// <param name="map">The function to map row types to the return type.</param>
+        /// <param name="param">The parameters to use for this query.</param>
+        /// <param name="transaction">The transaction to use for this query.</param>
+        /// <param name="splitOn">The field we should split and read the second object from (default: "Id").</param>
+        /// <param name="commandTimeout">Number of seconds before command execution timeout.</param>
+        /// <param name="commandType">Is it a stored proc or a batch?</param>
+        /// <returns>A sequence of <typeparamref name="TReturn"/>, read from the database as it is enumerated.</returns>
+        [System.Diagnostics.CodeAnalysis.SuppressMessage("ApiDesign", "RS0026:Do not add multiple public overloads with optional parameters", Justification = "Consistency with the existing multi-map overloads")]
+        public static IAsyncEnumerable<TReturn> QueryUnbufferedAsync<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh, TReturn>(this DbConnection cnn, string sql, Func<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh, TReturn> map, object? param = null, DbTransaction? transaction = null, string splitOn = "Id", int? commandTimeout = null, CommandType? commandType = null)
+        {
+            // cancellation is expressed via WithCancellation on the iterator
+            var command = new CommandDefinition(sql, param, transaction, commandTimeout, commandType, CommandFlags.None, default);
+            return MultiMapUnbufferedAsync(cnn, command, splitOn,
+                new Identity<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh>(command.CommandText, command.CommandTypeDirect, cnn, typeof(TFirst), param?.GetType()),
+                (deserializer, others) => GenerateMapper<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh, TReturn>(deserializer, others, map));
+        }
+
+        /// <summary>
+        /// Perform an asynchronous, unbuffered multi-mapping query with an arbitrary number of input types, using <see cref="IAsyncEnumerable{T}"/>.
+        /// This returns a single type, combined from the raw types via <paramref name="map"/>.
+        /// </summary>
+        /// <typeparam name="TReturn">The combined type to return.</typeparam>
+        /// <param name="cnn">The connection to query on.</param>
+        /// <param name="sql">The SQL to execute for this query.</param>
+        /// <param name="types">Array of types in the recordset.</param>
+        /// <param name="map">The function to map row types to the return type.</param>
+        /// <param name="param">The parameters to use for this query.</param>
+        /// <param name="transaction">The transaction to use for this query.</param>
+        /// <param name="splitOn">The field we should split and read the second object from (default: "Id").</param>
+        /// <param name="commandTimeout">Number of seconds before command execution timeout.</param>
+        /// <param name="commandType">Is it a stored proc or a batch?</param>
+        /// <returns>A sequence of <typeparamref name="TReturn"/>, read from the database as it is enumerated.</returns>
+        [System.Diagnostics.CodeAnalysis.SuppressMessage("ApiDesign", "RS0026:Do not add multiple public overloads with optional parameters", Justification = "Consistency with the existing multi-map overloads")]
+        public static IAsyncEnumerable<TReturn> QueryUnbufferedAsync<TReturn>(this DbConnection cnn, string sql, Type[] types, Func<object[], TReturn> map, object? param = null, DbTransaction? transaction = null, string splitOn = "Id", int? commandTimeout = null, CommandType? commandType = null)
+        {
+            if (types is null) throw new ArgumentNullException(nameof(types));
+            if (types.Length < 1) throw new ArgumentException("you must provide at least one type to deserialize", nameof(types));
+            // cancellation is expressed via WithCancellation on the iterator
+            var command = new CommandDefinition(sql, param, transaction, commandTimeout, commandType, CommandFlags.None, default);
+            int length = types.Length;
+            return MultiMapUnbufferedAsync(cnn, command, splitOn,
+                new IdentityWithTypes(command.CommandText, command.CommandTypeDirect, cnn, types[0], param?.GetType(), types),
+                (deserializer, others) => GenerateMapper(length, deserializer, others, map));
+        }
+
         private static IAsyncEnumerable<T> QueryUnbufferedAsync<T>(this IDbConnection cnn, Type effectiveType, CommandDefinition command)
         {
             return Impl(cnn, effectiveType, command, command.CancellationToken); // proxy to allow CT expression
@@ -1395,6 +1594,85 @@ namespace Dapper
                     {
                         object val = func(reader);
                         yield return GetValue<T>(reader, effectiveType, val);
+                    }
+                    while (await reader.NextResultAsync(cancel).ConfigureAwait(false)) { /* ignore subsequent result sets */ }
+                    // happy path; close the reader cleanly - no
+                    // need for "Cancel" etc
+#if NET5_0_OR_GREATER
+                    await reader.DisposeAsync();
+#else
+                    reader.Dispose();
+#endif
+                    reader = null;
+
+                    command.OnCompleted();
+                }
+                finally
+                {
+                    if (reader is not null)
+                    {
+                        if (!reader.IsClosed)
+                        {
+                            try { cmd?.Cancel(); }
+                            catch { /* don't spoil any existing exception */ }
+                        }
+#if NET5_0_OR_GREATER
+                        await reader.DisposeAsync();
+#else
+                        reader.Dispose();
+#endif
+                    }
+                    if (wasClosed) cnn.Close();
+                }
+            }
+        }
+
+        private static IAsyncEnumerable<TReturn> MultiMapUnbufferedAsync<TReturn>(DbConnection cnn, CommandDefinition command, string splitOn, Identity identity,
+            Func<Func<DbDataReader, object>, Func<DbDataReader, object>[], Func<DbDataReader, TReturn>> createMapper)
+        {
+            if (cnn is null) throw new ArgumentNullException(nameof(cnn));
+            return Impl(cnn, command, splitOn, identity, createMapper, command.CancellationToken); // proxy to allow CT expression
+
+            static async IAsyncEnumerable<TReturn> Impl(DbConnection cnn, CommandDefinition command, string splitOn, Identity identity,
+                Func<Func<DbDataReader, object>, Func<DbDataReader, object>[], Func<DbDataReader, TReturn>> createMapper,
+                [EnumeratorCancellation] CancellationToken cancel)
+            {
+                var info = GetCacheInfo(identity, command.Parameters, command.AddToCache);
+                bool wasClosed = cnn.State == ConnectionState.Closed;
+                using var cmd = command.TrySetupAsyncCommand(cnn, info.ParamReader);
+                DbDataReader? reader = null;
+                try
+                {
+                    if (wasClosed) await cnn.TryOpenAsync(cancel).ConfigureAwait(false);
+                    reader = await ExecuteReaderWithFlagsFallbackAsync(cmd, wasClosed, CommandBehavior.SequentialAccess | CommandBehavior.SingleResult, cancel).ConfigureAwait(false);
+
+                    if (reader.FieldCount == 0)
+                    {
+                        // no result set; close the reader cleanly - no
+                        // need for "Cancel" etc
+#if NET5_0_OR_GREATER
+                        await reader.DisposeAsync();
+#else
+                        reader.Dispose();
+#endif
+                        reader = null;
+                        command.OnCompleted();
+                        yield break;
+                    }
+
+                    var deserializer = info.Deserializer;
+                    int hash = GetColumnHash(reader);
+                    if (deserializer?.OtherDeserializers is null || hash != deserializer.Hash)
+                    {
+                        var deserializers = GenerateDeserializers(identity, splitOn, reader);
+                        deserializer = info.Deserializer = new DeserializerState(hash, deserializers[0], deserializers.Skip(1).ToArray());
+                        if (command.AddToCache) SetQueryCache(identity, info);
+                    }
+
+                    var mapIt = createMapper(deserializer.Func, deserializer.OtherDeserializers!);
+                    while (await reader.ReadAsync(cancel).ConfigureAwait(false))
+                    {
+                        yield return mapIt(reader);
                     }
                     while (await reader.NextResultAsync(cancel).ConfigureAwait(false)) { /* ignore subsequent result sets */ }
                     // happy path; close the reader cleanly - no
