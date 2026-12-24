@@ -2194,6 +2194,23 @@ namespace Dapper
             ? (@"(\?)" + Regex.Escape(name) + @"\?(?!\w)(\s+(?i)unknown(?-i))?")
             : ("([?@:$]" + Regex.Escape(name) + @")(?!\w)(\s+(?i)unknown(?-i))?");
 
+        // expanding @p1 generates @p11, @p12, etc; if the query already uses such a name, separate ours with underscores
+        // (not a regex: a second pattern per list name would crowd the static Regex cache)
+        private static string GetListExpansionSeparator(string sql, string name)
+        {
+            var prefix = name;
+            for (int i = 0; i < sql.Length && (i = sql.IndexOf(prefix, i, StringComparison.OrdinalIgnoreCase)) >= 0; i++)
+            {
+                int next = i + prefix.Length;
+                if (i > 0 && sql[i - 1] is '?' or '@' or ':' or '$' && next < sql.Length && sql[next] is >= '1' and <= '9')
+                {
+                    prefix += "_";
+                    i = -1; // start again with the new prefix
+                }
+            }
+            return prefix.Substring(name.Length);
+        }
+
         /// <summary>
         /// Internal use only.
         /// </summary>
@@ -2228,6 +2245,7 @@ namespace Dapper
                 bool viaSplit = splitAt >= 0
                     && TryStringSplit(ref list, splitAt, namePrefix, command, byPosition);
 
+                string separator = viaSplit ? "" : GetListExpansionSeparator(command.CommandText, namePrefix);
                 if (list is not null && !viaSplit)
                 {
                     object? lastValue = null;
@@ -2245,7 +2263,7 @@ namespace Dapper
                                 dbType = LookupDbType(item.GetType(), "", true, out handler);
                             }
                         }
-                        var nextName = namePrefix + count.ToString();
+                        var nextName = namePrefix + separator + count.ToString();
                         if (isCustomQueryParameter && item is ICustomQueryParameter customParameter)
                         {
                             customParameter.AddParameter(command, nextName);
@@ -2290,7 +2308,7 @@ namespace Dapper
                         {
                             count++;
                             var padParam = command.CreateParameter();
-                            padParam.ParameterName = namePrefix + count.ToString();
+                            padParam.ParameterName = namePrefix + separator + count.ToString();
                             if (isString) padParam.Size = DbString.DefaultLength;
                             if (DynamicParameters.ShouldSetDbType(dbType))
                             {
@@ -2339,21 +2357,21 @@ namespace Dapper
                                 // looks like an optimize hint; expand it
                                 var suffix = match.Groups[2].Value;
 
-                                var sb = GetStringBuilder().Append(variableName).Append(1).Append(suffix);
+                                var sb = GetStringBuilder().Append(variableName).Append(separator).Append(1).Append(suffix);
                                 for (int i = 2; i <= count; i++)
                                 {
-                                    sb.Append(',').Append(variableName).Append(i).Append(suffix);
+                                    sb.Append(',').Append(variableName).Append(separator).Append(i).Append(suffix);
                                 }
                                 return sb.ToStringRecycle();
                             }
                             else
                             {
                                 var sb = GetStringBuilder().Append('(').Append(variableName);
-                                if (!byPosition) sb.Append(1); else sb.Append(namePrefix).Append(1).Append(variableName);
+                                if (!byPosition) sb.Append(separator).Append(1); else sb.Append(namePrefix).Append(separator).Append(1).Append(variableName);
                                 for (int i = 2; i <= count; i++)
                                 {
                                     sb.Append(',').Append(variableName);
-                                    if (!byPosition) sb.Append(i); else sb.Append(namePrefix).Append(i).Append(variableName);
+                                    if (!byPosition) sb.Append(separator).Append(i); else sb.Append(namePrefix).Append(separator).Append(i).Append(variableName);
                                 }
                                 return sb.Append(')').ToStringRecycle();
                             }
