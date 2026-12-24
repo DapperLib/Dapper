@@ -392,16 +392,35 @@ namespace Dapper
 
             private IEnumerable<T> ReadDeferred<T>(int index, Func<DbDataReader, object> deserializer, Type effectiveType)
             {
+                bool faulted = false;
                 try
                 {
-                    while (index == ResultIndex && reader?.Read() == true)
+                    while (index == ResultIndex)
                     {
-                        yield return ConvertTo<T>(deserializer(reader));
+                        T value;
+                        try
+                        {
+                            if (reader?.Read() != true) break;
+                            value = ConvertTo<T>(deserializer(reader));
+                        }
+                        catch
+                        {
+                            faulted = true;
+                            throw;
+                        }
+                        yield return value;
                     }
                 }
                 finally // finally so that First etc progresses things even when multiple rows
                 {
-                    OnAfterGrid(index);
+                    try
+                    {
+                        OnAfterGrid(index);
+                    }
+                    catch when (faulted)
+                    {
+                        // Preserve the read or conversion error if advancing the grid also fails.
+                    }
                 }
             }
 
