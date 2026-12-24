@@ -1007,6 +1007,71 @@ namespace Dapper.Tests
                 => other.Value == Value;
             public override string ToString() => Value.ToString();
         }
+
+        [Fact]
+        public void Issue224_NullableScalarWithTypeHandler_NullValue()
+        {
+            Issue224_MoneyHandler.Register();
+
+            Assert.Equal(new Issue224_Money(1), connection.Query<Issue224_Money?>("SELECT 1").Single());
+            Assert.Null(connection.Query<Issue224_Money?>("SELECT NULL").Single());
+        }
+
+        public readonly struct Issue224_Money
+        {
+            public Issue224_Money(int value) => Value = value;
+            public int Value { get; }
+        }
+
+        public class Issue224_MoneyHandler : SqlMapper.TypeHandler<Issue224_Money>
+        {
+            public static void Register() => SqlMapper.AddTypeHandler(Instance);
+            private Issue224_MoneyHandler() { }
+            private static readonly Issue224_MoneyHandler Instance = new();
+
+            public override Issue224_Money Parse(object value)
+            {
+                Assert.IsType<int>(value); // checking not DbNull etc
+                return new Issue224_Money((int)value);
+            }
+
+            public override void SetValue(IDbDataParameter parameter, Issue224_Money value)
+            {
+                parameter.DbType = DbType.Int32;
+                parameter.Value = value.Value;
+            }
+        }
+
+        [Fact]
+        public void Issue224_ReferenceScalarWithTypeHandler_NullValue()
+        {
+            Issue224_NameHandler.Register();
+
+            Assert.Equal("abc", connection.Query<Issue224_Name?>("SELECT 'abc'").Single()?.Value);
+            Assert.Null(connection.Query<Issue224_Name?>("SELECT NULL").Single());
+        }
+
+        public class Issue224_Name
+        {
+            public Issue224_Name(string value) => Value = value;
+            public string Value { get; }
+        }
+
+        public class Issue224_NameHandler : SqlMapper.TypeHandler<Issue224_Name>
+        {
+            public static void Register() => SqlMapper.AddTypeHandler(Instance);
+            private Issue224_NameHandler() { }
+            private static readonly Issue224_NameHandler Instance = new();
+
+            public override Issue224_Name Parse(object value)
+            {
+                Assert.IsType<string>(value); // checking not DbNull etc
+                return new Issue224_Name((string)value);
+            }
+
+            public override void SetValue(IDbDataParameter parameter, Issue224_Name? value)
+                => parameter.Value = ((object?)value?.Value) ?? DBNull.Value;
+        }
     }
 
     [Collection(NonParallelDefinition.Name)]
