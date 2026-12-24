@@ -2189,6 +2189,125 @@ namespace Dapper
             ? (@"(\?)" + Regex.Escape(name) + @"\?(?!\w)(\s+(?i)unknown(?-i))?")
             : ("([?@:$]" + Regex.Escape(name) + @")(?!\w)(\s+(?i)unknown(?-i))?");
 
+        private static bool IsParameterPrefixChar(char c) => c is '@' or ':' or '$' or '?';
+
+        private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
+
+        private static bool IsPositiveIntegerSlice(string value, int start, int end)
+        {
+            if (start >= end) return false;
+            char first = value[start];
+            if (first < '1' || first > '9') return false;
+            for (int i = start + 1; i < end; i++)
+            {
+                char c = value[i];
+                if (c < '0' || c > '9') return false;
+            }
+            return true;
+        }
+
+        private static bool HasCollidingParameterName(string rawName, string prefix)
+        {
+            int start = IsParameterPrefixChar(rawName[0]) ? 1 : 0;
+            int len = rawName.Length - start;
+            return len > prefix.Length
+                && string.Compare(rawName, start, prefix, 0, prefix.Length, StringComparison.OrdinalIgnoreCase) == 0
+                && IsPositiveIntegerSlice(rawName, start + prefix.Length, rawName.Length);
+        }
+
+        private static bool HasCollidingParameter(IDataParameterCollection? parameters, string prefix)
+        {
+            if (parameters is null || parameters.Count == 0 || prefix.Length == 0) return false;
+            for (int i = 0; i < parameters.Count; i++)
+            {
+                if (parameters[i] is IDataParameter p && p.ParameterName is { Length: > 0 } rawName
+                    && HasCollidingParameterName(rawName, prefix))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool HasCollidingReservedName(ICollection<string>? reservedNames, string prefix)
+        {
+            if (reservedNames is null || reservedNames.Count == 0 || prefix.Length == 0) return false;
+            foreach (string rawName in reservedNames)
+            {
+                if (rawName is { Length: > 0 } && HasCollidingParameterName(rawName, prefix))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool HasCollidingSqlToken(string? sql, string prefix, bool byPosition)
+        {
+            if (string.IsNullOrEmpty(sql) || prefix.Length == 0) return false;
+            int searchFrom = 0;
+            int sqlLen = sql!.Length;
+            int prefixLen = prefix.Length;
+
+            while (searchFrom < sqlLen)
+            {
+                int idx = sql.IndexOf(prefix, searchFrom, StringComparison.OrdinalIgnoreCase);
+                if (idx < 0) return false;
+
+                int afterPrefix = idx + prefixLen;
+                bool validLead = idx > 0 && (byPosition
+                    ? sql[idx - 1] == '?'
+                    : IsParameterPrefixChar(sql[idx - 1]));
+
+                if (validLead && afterPrefix < sqlLen)
+                {
+                    char firstDigit = sql[afterPrefix];
+                    if (firstDigit >= '1' && firstDigit <= '9')
+                    {
+                        int pos = afterPrefix + 1;
+                        while (pos < sqlLen && sql[pos] >= '0' && sql[pos] <= '9')
+                        {
+                            pos++;
+                        }
+
+                        if (byPosition)
+                        {
+                            if (pos < sqlLen && sql[pos] == '?' && (pos + 1 == sqlLen || !IsWordChar(sql[pos + 1])))
+                            {
+                                return true;
+                            }
+                        }
+                        else if (pos == sqlLen || !IsWordChar(sql[pos]))
+                        {
+                            return true;
+                        }
+                    }
+                }
+
+                searchFrom = idx + 1;
+            }
+
+            return false;
+        }
+
+        private static string GetNonCollidingListParameterPrefix(IDbCommand command, string namePrefix, bool byPosition, ICollection<string>? reservedParameterNames)
+        {
+            // The list is enumerated only once, so its final length is unknown here; treat any
+            // <prefix><positive-int> name as a collision, even if this list may not reach it.
+            string candidate = namePrefix;
+            int suffix = 0;
+            while (HasCollidingSqlToken(command.CommandText, candidate, byPosition)
+                || HasCollidingParameter(command.Parameters, candidate)
+                || HasCollidingReservedName(reservedParameterNames, candidate))
+            {
+                candidate = suffix == 0
+                    ? namePrefix + "_"
+                    : namePrefix + "_" + suffix.ToString(CultureInfo.InvariantCulture) + "_";
+                suffix++;
+            }
+            return candidate;
+        }
+
         /// <summary>
         /// Internal use only.
         /// </summary>
@@ -2198,7 +2317,11 @@ namespace Dapper
         [Browsable(false)]
         [EditorBrowsable(EditorBrowsableState.Never)]
         [Obsolete(ObsoleteInternalUsageOnly, false)]
-        public static void PackListParameters(IDbCommand command, string namePrefix, object? value)
+        public static void PackListParameters(IDbCommand command, string namePrefix, object? value) =>
+            PackListParametersInternal(command, namePrefix, value, reservedParameterNames: null);
+
+#pragma warning disable 618
+        internal static void PackListParametersInternal(IDbCommand command, string namePrefix, object? value, ICollection<string>? reservedParameterNames)
         {
             // initially we tried TVP, however it performs quite poorly.
             // keep in mind SQL support up to 2000 params easily in sp_executesql, needing more is rare
@@ -2223,6 +2346,7 @@ namespace Dapper
                 bool viaSplit = splitAt >= 0
                     && TryStringSplit(ref list, splitAt, namePrefix, command, byPosition);
 
+                string expandedPrefix = namePrefix;
                 if (list is not null && !viaSplit)
                 {
                     object? lastValue = null;
@@ -2238,8 +2362,9 @@ namespace Dapper
                             {
                                 dbType = LookupDbType(item.GetType(), "", true, out var handler);
                             }
+                            expandedPrefix = GetNonCollidingListParameterPrefix(command, namePrefix, byPosition, reservedParameterNames);
                         }
-                        var nextName = namePrefix + count.ToString();
+                        var nextName = expandedPrefix + count.ToString();
                         if (isDbString && item is DbString str)
                         {
                             str.AddParameter(command, nextName);
@@ -2275,7 +2400,7 @@ namespace Dapper
                         {
                             count++;
                             var padParam = command.CreateParameter();
-                            padParam.ParameterName = namePrefix + count.ToString();
+                            padParam.ParameterName = expandedPrefix + count.ToString();
                             if (isString) padParam.Size = DbString.DefaultLength;
                             if (DynamicParameters.ShouldSetDbType(dbType))
                             {
@@ -2316,6 +2441,9 @@ namespace Dapper
                     }
                     else
                     {
+                        string extraPrefix = expandedPrefix.Length > namePrefix.Length
+                            ? expandedPrefix.Substring(namePrefix.Length)
+                            : string.Empty;
                         command.CommandText = Regex.Replace(command.CommandText, regexIncludingUnknown, match =>
                         {
                             var variableName = match.Groups[1].Value;
@@ -2324,21 +2452,21 @@ namespace Dapper
                                 // looks like an optimize hint; expand it
                                 var suffix = match.Groups[2].Value;
 
-                                var sb = GetStringBuilder().Append(variableName).Append(1).Append(suffix);
+                                var sb = GetStringBuilder().Append(variableName).Append(extraPrefix).Append(1).Append(suffix);
                                 for (int i = 2; i <= count; i++)
                                 {
-                                    sb.Append(',').Append(variableName).Append(i).Append(suffix);
+                                    sb.Append(',').Append(variableName).Append(extraPrefix).Append(i).Append(suffix);
                                 }
                                 return sb.ToStringRecycle();
                             }
                             else
                             {
                                 var sb = GetStringBuilder().Append('(').Append(variableName);
-                                if (!byPosition) sb.Append(1); else sb.Append(namePrefix).Append(1).Append(variableName);
+                                if (!byPosition) sb.Append(extraPrefix).Append(1); else sb.Append(expandedPrefix).Append(1).Append(variableName);
                                 for (int i = 2; i <= count; i++)
                                 {
                                     sb.Append(',').Append(variableName);
-                                    if (!byPosition) sb.Append(i); else sb.Append(namePrefix).Append(i).Append(variableName);
+                                    if (!byPosition) sb.Append(extraPrefix).Append(i); else sb.Append(expandedPrefix).Append(i).Append(variableName);
                                 }
                                 return sb.Append(')').ToStringRecycle();
                             }
@@ -2347,6 +2475,7 @@ namespace Dapper
                 }
             }
         }
+#pragma warning restore 618
 
         private static bool TryStringSplit(ref IEnumerable? list, int splitAt, string namePrefix, IDbCommand command, bool byPosition)
         {

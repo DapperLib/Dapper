@@ -250,9 +250,7 @@ namespace Dapper
                 }
                 else if (dbType == EnumerableMultiParameter)
                 {
-#pragma warning disable 612, 618
-                    SqlMapper.PackListParameters(command, name, val);
-#pragma warning restore 612, 618
+                    SqlMapper.PackListParametersInternal(command, name, val, parameters.Keys);
                 }
                 else
                 {
