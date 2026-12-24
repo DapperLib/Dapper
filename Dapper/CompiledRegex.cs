@@ -10,7 +10,7 @@ internal static partial class CompiledRegex
 #endif
     private const string
         WhitespaceOrReservedPattern = @"[\s;/\-+*]|^vacuum$|^commit$|^rollback$|^revert$",
-        LegacyParameterPattern = @"(?<![\p{L}\p{N}@_])[?@:](?![\p{L}\p{N}@_])", // look for ? / @ / : *by itself* - see SupportLegacyParameterTokens
+        LegacyParameterPattern = @"(?<![\p{L}\p{N}@_])(?:[?@]|(?<!:):(?!:))(?![\p{L}\p{N}@_])", // look for ? / @ / : by itself, excluding PostgreSQL casts (::) - see SupportLegacyParameterTokens
         LiteralTokensPattern = @"(?<![\p{L}\p{N}_])\{=([\p{L}\p{N}_]+)\}", // look for {=abc} to inject member abc as a literal
         PseudoPositionalPattern = @"\?([\p{L}_][\p{L}\p{N}_]*)\?"; // look for ?abc? for the purpose of subst back to ? using member abc
 
