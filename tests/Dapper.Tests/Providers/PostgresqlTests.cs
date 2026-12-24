@@ -23,6 +23,24 @@ namespace Dapper.Tests
     {
         private Npgsql.NpgsqlConnection GetOpenNpgsqlConnection() => (Npgsql.NpgsqlConnection)Provider.GetOpenConnection();
 
+        [Theory] // #1299
+        [InlineData("select @Id::text", "Id")]
+        [InlineData("select (@Id)::integer", "Id")]
+        [InlineData("select cast(@Id as text)", "Id")]
+        [InlineData("select :Text", "Text")]
+        public void PostgresCastParameterFiltering(string sql, string expectedName)
+        {
+            using var conn = new Npgsql.NpgsqlConnection();
+            using var command = conn.CreateCommand();
+            command.CommandText = sql;
+            SqlMapper.IDynamicParameters args = new DynamicParameters(new { Id = 42, Text = "value" });
+            var identity = new SqlMapper.Identity(sql, CommandType.Text, conn, typeof(string), null);
+
+            args.AddParameters(command, identity);
+
+            Assert.Equal(new[] { expectedName }, command.Parameters.Select(p => p.ParameterName));
+        }
+
         private class Cat
         {
             public int Id { get; set; }
