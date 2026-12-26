@@ -90,6 +90,62 @@ public class TypeMappingRegressionTests
     private class GuidRow { public Guid X { get; set; } }
     private class NullableGuidRow { public Guid? X { get; set; } }
 
+    private record BoolConstructorRow(bool X);
+    private record NullableBoolConstructorRow(bool? X);
+
+    [Fact] // #1966
+    public void NumericColumns_ToBooleanConstructorsMatchProperties()
+    {
+        object[] values = [(sbyte)-1, (byte)1, (short)-1, (ushort)1, 0, 1, -1, 1u, -1L, 1UL, 1f, 1d, 0m, 0.5m];
+        foreach (var value in values)
+        {
+            var type = value.GetType();
+            Assert.Equal(ParseSingleColumn<BoolRow>(type, value).X, ParseSingleColumn<BoolConstructorRow>(type, value).X);
+            Assert.Equal(ParseSingleColumn<NullableBoolRow>(type, value).X, ParseSingleColumn<NullableBoolConstructorRow>(type, value).X);
+        }
+    }
+
+    [Theory]
+    [InlineData(typeof(int))]
+    [InlineData(typeof(decimal))]
+    public void NullNumericColumn_ToNullableBooleanConstructor(Type type)
+    {
+        Assert.Null(ParseSingleColumn<NullableBoolConstructorRow>(type, DBNull.Value).X);
+    }
+
+    [Theory]
+    [InlineData(typeof(DayOfWeek))]
+    [InlineData(typeof(char))]
+    [InlineData(typeof(DateTime))]
+    [InlineData(typeof(string))]
+    [InlineData(typeof(object))]
+    public void BooleanConstructor_DoesNotMatchNonNumericColumns(Type type)
+    {
+        Assert.Null(new DefaultTypeMap(typeof(BoolConstructorRow)).FindConstructor(["X"], [type]));
+    }
+
+    private class OverloadedRow
+    {
+        public OverloadedRow(bool x) => X = x;
+        public OverloadedRow(bool? x) => X = x;
+        private OverloadedRow(int x) => X = x;
+        private OverloadedRow(decimal x) => X = x;
+        public object? X { get; }
+    }
+
+    [Fact]
+    public void NumericColumn_PrefersMatchingConstructorOverBooleanConversions()
+    {
+        Assert.Equal(42, ParseSingleColumn<OverloadedRow>(typeof(int), 42).X);
+        Assert.Equal(0.5m, ParseSingleColumn<OverloadedRow>(typeof(decimal), 0.5m).X);
+    }
+
+    [Fact]
+    public void NumericColumn_DoesNotChooseBetweenBooleanConversions()
+    {
+        Assert.Null(new DefaultTypeMap(typeof(OverloadedRow)).FindConstructor(["X"], [typeof(long)]));
+    }
+
     [Fact] // #2231: Npgsql 9.0.0-9.0.4 report the concrete array type
     public void ArrayColumn_ConcreteType_ToInterfaceMember()
     {
