@@ -72,6 +72,7 @@ namespace Dapper
         public ConstructorInfo? FindConstructor(string[] names, Type[] types)
         {
             ConstructorInfo? fallback = null;
+            int fallbackCount = 0;
             var constructors = _type.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
             foreach (ConstructorInfo ctor in constructors.OrderBy(c => c.IsPublic ? 0 : (c.IsPrivate ? 2 : 1)).ThenBy(c => c.GetParameters().Length))
             {
@@ -105,7 +106,9 @@ namespace Dapper
                         && !(unboxedType.IsEnum && types[i] == typeof(string)))
                     {
                         // Use the same conversion as property mapping, but prefer an existing match.
-                        if (unboxedType == typeof(bool) && types[i] == typeof(int))
+                        if (unboxedType == typeof(bool)
+                            && Type.GetTypeCode(types[i]) is >= TypeCode.SByte and <= TypeCode.Decimal
+                            && !types[i].IsEnum)
                         {
                             needsConversion = true;
                             continue;
@@ -117,11 +120,13 @@ namespace Dapper
                 if (i == ctorParameters.Length)
                 {
                     if (!needsConversion) return ctor;
-                    fallback ??= ctor;
+                    fallback = ctor;
+                    fallbackCount++;
                 }
             }
 
-            return fallback;
+            // Avoid choosing between overloads that only match via numeric-to-boolean conversion.
+            return fallbackCount == 1 ? fallback : null;
         }
 
         /// <summary>
