@@ -15,6 +15,7 @@ namespace Dapper
     {
         internal const DbType EnumerableMultiParameter = (DbType)(-1);
         private static readonly Dictionary<SqlMapper.Identity, Action<IDbCommand, object>> paramReaderCache = new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>();
+        private static readonly Dictionary<SqlMapper.Identity, Action<IDbCommand, object>> paramReaderCacheWithUnused = new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>();
         private readonly Dictionary<string, ParamInfo> parameters = new Dictionary<string, ParamInfo>();
         private List<object>? templates;
 
@@ -185,17 +186,20 @@ namespace Dapper
 
             if (templates is not null)
             {
+                // The generated reader embeds the filtering decision; do not share it across settings.
+                bool removeUnused = RemoveUnused;
+                var cache = removeUnused ? paramReaderCache : paramReaderCacheWithUnused;
                 foreach (var template in templates)
                 {
                     var newIdent = identity.ForDynamicParameters(template.GetType());
                     Action<IDbCommand, object> appender;
 
-                    lock (paramReaderCache)
+                    lock (cache)
                     {
-                        if (!paramReaderCache.TryGetValue(newIdent, out appender!))
+                        if (!cache.TryGetValue(newIdent, out appender!))
                         {
-                            appender = SqlMapper.CreateParamInfoGenerator(newIdent, true, RemoveUnused, literals);
-                            paramReaderCache[newIdent] = appender;
+                            appender = SqlMapper.CreateParamInfoGenerator(newIdent, true, removeUnused, literals);
+                            cache[newIdent] = appender;
                         }
                     }
 
