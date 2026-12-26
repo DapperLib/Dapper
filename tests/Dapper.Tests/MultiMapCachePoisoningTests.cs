@@ -121,6 +121,23 @@ namespace Dapper.Tests
             }
         }
 
+        [Fact]
+        public void PseudoPositionalLeavesRepeatedNonParameterTokensAlone()
+        {
+            using var conn = new FakeConnection();
+            conn.Query<int>("select '?a?', '?a?', ?id?", new { id = 42 }).ToList();
+            Assert.Equal("select '?a?', '?a?', ?", conn.LastCommandText);
+            Assert.Equal(1, conn.LastParameterCount);
+        }
+
+        [Fact]
+        public void PseudoPositionalStillRejectsReusedParameter()
+        {
+            using var conn = new FakeConnection();
+            var ex = Assert.Throws<InvalidOperationException>(() => conn.Query<int>("select ?id?, ?id?", new { id = 42 }).ToList());
+            Assert.Equal("When passing parameters by position, each parameter can only be referenced once", ex.Message);
+        }
+
         // minimal in-memory ADO provider (no database). ConnectionString is a fixed constant so
         // both passes produce the same Dapper Identity (which keys on it) and share a cache entry.
         public sealed class FakeConnection : DbConnection

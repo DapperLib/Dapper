@@ -1949,7 +1949,7 @@ namespace Dapper
             cmd.CommandText = CompiledRegex.PseudoPositional.Replace(cmd.CommandText, match =>
             {
                 string key = match.Groups[1].Value;
-                if (!consumed.Add(key))
+                if (consumed.Contains(key))
                 {
                     throw new InvalidOperationException("When passing parameters by position, each parameter can only be referenced once");
                 }
