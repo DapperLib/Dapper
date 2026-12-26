@@ -90,6 +90,38 @@ public class TypeMappingRegressionTests
     private class GuidRow { public Guid X { get; set; } }
     private class NullableGuidRow { public Guid? X { get; set; } }
 
+    private record BoolConstructorRow(bool X);
+    private record NullableBoolConstructorRow(bool? X);
+
+    [Theory] // #1966
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(-1, true)]
+    public void Int32Column_ToBooleanConstructor(int value, bool expected)
+    {
+        Assert.Equal(expected, ParseSingleColumn<BoolConstructorRow>(typeof(int), value).X);
+        Assert.Equal(expected, ParseSingleColumn<NullableBoolConstructorRow>(typeof(int), value).X);
+    }
+
+    [Fact]
+    public void NullInt32Column_ToNullableBooleanConstructor()
+    {
+        Assert.Null(ParseSingleColumn<NullableBoolConstructorRow>(typeof(int), DBNull.Value).X);
+    }
+
+    private class OverloadedRow
+    {
+        public OverloadedRow(bool x) => X = x;
+        public OverloadedRow(int x) => X = x;
+        public object X { get; }
+    }
+
+    [Fact]
+    public void Int32Column_PrefersMatchingConstructorOverBooleanConversion()
+    {
+        Assert.Equal(42, ParseSingleColumn<OverloadedRow>(typeof(int), 42).X);
+    }
+
     [Fact] // #2231: Npgsql 9.0.0-9.0.4 report the concrete array type
     public void ArrayColumn_ConcreteType_ToInterfaceMember()
     {

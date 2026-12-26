@@ -71,6 +71,7 @@ namespace Dapper
         /// <returns>Matching constructor or default one</returns>
         public ConstructorInfo? FindConstructor(string[] names, Type[] types)
         {
+            ConstructorInfo? fallback = null;
             var constructors = _type.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
             foreach (ConstructorInfo ctor in constructors.OrderBy(c => c.IsPublic ? 0 : (c.IsPrivate ? 2 : 1)).ThenBy(c => c.GetParameters().Length))
             {
@@ -81,6 +82,7 @@ namespace Dapper
                 if (ctorParameters.Length != types.Length)
                     continue;
 
+                bool needsConversion = false;
                 int i = 0;
                 for (; i < ctorParameters.Length; i++)
                 {
@@ -102,15 +104,24 @@ namespace Dapper
                         && !(unboxedType == typeof(char) && types[i] == typeof(string))
                         && !(unboxedType.IsEnum && types[i] == typeof(string)))
                     {
+                        // Use the same conversion as property mapping, but prefer an existing match.
+                        if (unboxedType == typeof(bool) && types[i] == typeof(int))
+                        {
+                            needsConversion = true;
+                            continue;
+                        }
                         break;
                     }
                 }
 
                 if (i == ctorParameters.Length)
-                    return ctor;
+                {
+                    if (!needsConversion) return ctor;
+                    fallback ??= ctor;
+                }
             }
 
-            return null;
+            return fallback;
         }
 
         /// <summary>
