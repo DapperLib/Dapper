@@ -108,6 +108,7 @@ namespace Dapper
         {
             _queryCache.Clear();
             TypeDeserializerCache.Purge();
+            DynamicParameters.PurgeQueryCache();
             OnQueryCachePurged();
         }
 
