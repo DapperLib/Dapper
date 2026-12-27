@@ -10,6 +10,7 @@ using System.Dynamic;
 using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using Xunit;
 
 #if ENTITY_FRAMEWORK
@@ -29,6 +30,49 @@ namespace Dapper.Tests
 #endif
     public abstract class ParameterTests<TProvider> : TestBase<TProvider> where TProvider : DatabaseProvider
     {
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void TemplateCacheRespectsRemoveUnused(bool firstRemoveUnused)
+        {
+            string sql = $"select @Id /* {nameof(TemplateCacheRespectsRemoveUnused)} {typeof(TProvider).Name} {firstRemoveUnused} */";
+            foreach (bool removeUnused in new[] { firstRemoveUnused, !firstRemoveUnused, firstRemoveUnused })
+            {
+                var parameters = new DynamicParameters(new { Id = 42, Extra = 99 }) { RemoveUnused = removeUnused };
+                using var command = connection.CreateCommand();
+                command.CommandText = sql;
+                command.CommandType = CommandType.Text;
+                parameters.AddParameters(command);
+                Assert.True(command.Parameters.Contains("Id"));
+                Assert.Equal(!removeUnused, command.Parameters.Contains("Extra"));
+                Assert.Equal(removeUnused ? 1 : 2, command.Parameters.Count);
+            }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task TemplateCacheDoesNotReadUnusedGetter(bool async)
+        {
+            string sql = $"select @Id /* {nameof(TemplateCacheDoesNotReadUnusedGetter)} {typeof(TProvider).Name} {async} */";
+            var warmup = new DynamicParameters(new RemoveUnusedTemplate()) { RemoveUnused = false };
+            var filtered = new DynamicParameters(new RemoveUnusedTemplate { ThrowOnExtra = true }) { RemoveUnused = true };
+            foreach (var parameters in new[] { warmup, filtered })
+            {
+                int value = async ? await connection.QuerySingleAsync<int>(sql, parameters)
+                    : connection.QuerySingle<int>(sql, parameters);
+                Assert.Equal(42, value);
+            }
+            Assert.DoesNotContain("Extra", filtered.ParameterNames);
+        }
+
+        private sealed class RemoveUnusedTemplate
+        {
+            public int Id => 42;
+            public bool ThrowOnExtra;
+            public int Extra => ThrowOnExtra ? throw new InvalidOperationException("Unused getter must not run") : 99;
+        }
+
         public class DbDynamicParams : SqlMapper.IDynamicParameters, IEnumerable<IDbDataParameter>
         {
             private readonly List<IDbDataParameter> parameters = new List<IDbDataParameter>();
@@ -929,6 +973,55 @@ namespace Dapper.Tests
         }
 
         [Fact]
+        public void AddParameters_Command_AppliesBagAndLiterals()
+        {
+            // the identity-free overload: external tooling (e.g. build-time code generators)
+            // can apply a bag using the command's own text for query-specific handling
+            using var connection = GetClosedConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = "select @a + {=b}";
+
+            var args = new DynamicParameters();
+            args.Add("a", 1);
+            args.Add("b", 2);
+            args.AddParameters(command);
+
+            Assert.Equal("select @a + 2", command.CommandText); // literal replaced
+            // (note the literal member is still attached as a parameter too - unused, but
+            // that matches what the bag does under vanilla execution)
+            var p = Assert.IsAssignableFrom<IDbDataParameter>(command.Parameters[0]);
+            Assert.Equal("a", p.ParameterName);
+            Assert.Equal(1, p.Value);
+            Assert.Equal(2, command.Parameters.Count);
+        }
+
+        [Fact]
+        public void AddParameters_Command_DispatchesViaInterface()
+        {
+            // a subclass that hides AddParameters and re-implements IDynamicParameters
+            // (the DynamicParameterWithIntTVP pattern) must still get its version called
+            using var connection = GetClosedConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = "select @a";
+
+            var args = new HidingBag();
+            args.Add("a", 1);
+            args.AddParameters(command);
+
+            Assert.True(args.CustomRan);
+        }
+
+        private class HidingBag : DynamicParameters, SqlMapper.IDynamicParameters
+        {
+            public bool CustomRan { get; private set; }
+            public new void AddParameters(IDbCommand command, SqlMapper.Identity identity)
+            {
+                base.AddParameters(command, identity);
+                CustomRan = true;
+            }
+        }
+
+        [Fact]
         public void TestAppendingAnonClasses()
         {
             var p = new DynamicParameters();
@@ -1335,6 +1428,27 @@ SELECT value FROM @table WHERE value IN @myIds";
             };
 
             connection.Query("SELECT @param1", parameters);
+        }
+
+        private sealed class ParametersWithNonPublicGetters
+        {
+            public int Id { get; } = 42;
+            public int PrivateGetter { private get; set; }
+            public int SetOnly { set { } }
+        }
+
+        [Fact]
+        public void AddParameters_Command_IgnoresPropertiesWithoutPublicGetters()
+        {
+            using var connection = GetClosedConnection();
+            using var command = connection.CreateCommand();
+            command.CommandType = CommandType.StoredProcedure;
+            command.CommandText = "TestProcedure";
+
+            new DynamicParameters(new ParametersWithNonPublicGetters()).AddParameters(command);
+
+            Assert.Single(command.Parameters);
+            Assert.Equal(42, command.Parameters["Id"].Value);
         }
 
         [Fact]

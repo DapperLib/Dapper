@@ -17,6 +17,103 @@ namespace Dapper.Tests
 
     public abstract class TypeHandlerTests<TProvider> : TestBase<TProvider> where TProvider : DatabaseProvider
     {
+        [Theory]
+        [InlineData(null, false, false)]
+        [InlineData(null, true, false)]
+        [InlineData(DbType.String, false, false)]
+        [InlineData(DbType.String, true, false)]
+        [InlineData(DbType.AnsiString, false, false)]
+        [InlineData(DbType.AnsiString, true, false)]
+        [InlineData(DbType.String, false, true)]
+        [InlineData(DbType.String, true, true)]
+        public async System.Threading.Tasks.Task Issue275_ExplicitDbTypeStillUsesCustomHandler(DbType? dbType, bool async, bool overrideDbType)
+        {
+            var handler = new ExplicitDbTypeHandler { OverrideDbType = overrideDbType };
+            SqlMapper.AddTypeHandler(handler);
+            try
+            {
+                var parameters = new DynamicParameters();
+                parameters.Add("value", new ExplicitDbTypeValue { Text = "hello" }, dbType,
+                    ParameterDirection.InputOutput, size: 30, precision: 10, scale: 2);
+                const string sql = "set @value = @value + '!'";
+                if (async) await connection.ExecuteAsync(sql, parameters);
+                else connection.Execute(sql, parameters);
+
+                Assert.Equal("hello!", parameters.Get<string>("value"));
+                Assert.Equal(1, handler.Calls);
+                Assert.Equal(dbType ?? DbType.Object, handler.DbTypeBeforeSetValue);
+                Assert.Equal(ParameterDirection.InputOutput, handler.DirectionBeforeSetValue);
+                Assert.Equal(30, handler.SizeBeforeSetValue);
+                Assert.Equal((byte)10, handler.PrecisionBeforeSetValue);
+                Assert.Equal((byte)2, handler.ScaleBeforeSetValue);
+                Assert.Equal(overrideDbType ? DbType.AnsiString : dbType ?? DbType.String, handler.Parameter!.DbType);
+            }
+            finally
+            {
+                SqlMapper.AddTypeHandler(typeof(ExplicitDbTypeValue), null!);
+            }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async System.Threading.Tasks.Task Issue275_ExplicitDbTypePreservesOtherParameterPaths(bool async)
+        {
+            SqlMapper.AddTypeHandler(new IgnoredIntHandler());
+            try
+            {
+                var parameters = new DynamicParameters();
+                parameters.Add("native", 123, DbType.Int32);
+                parameters.Add("missing", null, DbType.String);
+                parameters.Add("dbnull", DBNull.Value, DbType.String);
+                parameters.Add("custom", new DbString { Value = "abc", IsAnsi = true }, DbType.Object);
+                const string sql = "select cast(@native as varchar(10)) + '|' + coalesce(@missing, 'NULL') + '|' + coalesce(@dbnull, 'NULL') + '|' + @custom";
+                var result = async ? await connection.QuerySingleAsync<string>(sql, parameters)
+                    : connection.QuerySingle<string>(sql, parameters);
+                Assert.Equal("123|NULL|NULL|abc", result);
+            }
+            finally
+            {
+                SqlMapper.AddTypeHandler(typeof(int), null!);
+            }
+        }
+
+        private sealed class IgnoredIntHandler : SqlMapper.TypeHandler<int>
+        {
+            public override int Parse(object value) => throw new NotSupportedException();
+            public override void SetValue(IDbDataParameter parameter, int value)
+                => throw new InvalidOperationException("Built-in type mapping should take precedence over this handler");
+        }
+
+        private sealed class ExplicitDbTypeValue
+        {
+            public string Text { get; set; } = "";
+        }
+
+        private sealed class ExplicitDbTypeHandler : SqlMapper.TypeHandler<ExplicitDbTypeValue>
+        {
+            public bool OverrideDbType;
+            public int Calls, SizeBeforeSetValue;
+            public byte PrecisionBeforeSetValue, ScaleBeforeSetValue;
+            public DbType DbTypeBeforeSetValue;
+            public ParameterDirection DirectionBeforeSetValue;
+            public IDbDataParameter? Parameter;
+            public override ExplicitDbTypeValue Parse(object value) => throw new NotSupportedException();
+            public override void SetValue(IDbDataParameter parameter, ExplicitDbTypeValue? value)
+            {
+                Calls++;
+                Parameter = parameter;
+                DbTypeBeforeSetValue = parameter.DbType;
+                DirectionBeforeSetValue = parameter.Direction;
+                SizeBeforeSetValue = parameter.Size;
+                PrecisionBeforeSetValue = parameter.Precision;
+                ScaleBeforeSetValue = parameter.Scale;
+                if (OverrideDbType) parameter.DbType = DbType.AnsiString;
+                else if (parameter.DbType == DbType.Object) parameter.DbType = DbType.String;
+                parameter.Value = value!.Text;
+            }
+        }
+
         [Fact]
         public void TestChangingDefaultStringTypeMappingToAnsiString()
         {
@@ -70,7 +167,7 @@ namespace Dapper.Tests
         public void TestCustomTypeMap()
         {
             // default mapping
-            var item = connection.Query<TypeWithMapping>("Select 'AVal' as A, 'BVal' as B").Single();
+            var item = connection.Query<TypeWithMapping>("Select 'AVal' as A, 'BVal' as B, 'CVal' as C").Single();
             Assert.Equal("AVal", item.A);
             Assert.Equal("BVal", item.B);
 
@@ -79,13 +176,13 @@ namespace Dapper.Tests
                 (type, columnName) => type.GetProperties().FirstOrDefault(prop => GetDescriptionFromAttribute(prop) == columnName)!);
             SqlMapper.SetTypeMap(typeof(TypeWithMapping), map);
 
-            item = connection.Query<TypeWithMapping>("Select 'AVal' as A, 'BVal' as B").Single();
+            item = connection.Query<TypeWithMapping>("Select 'AVal' as A, 'BVal' as B, 'CVal' as C").Single();
             Assert.Equal("BVal", item.A);
             Assert.Equal("AVal", item.B);
 
             // reset to default
             SqlMapper.SetTypeMap(typeof(TypeWithMapping), null);
-            item = connection.Query<TypeWithMapping>("Select 'AVal' as A, 'BVal' as B").Single();
+            item = connection.Query<TypeWithMapping>("Select 'AVal' as A, 'BVal' as B, 'CVal' as C").Single();
             Assert.Equal("AVal", item.A);
             Assert.Equal("BVal", item.B);
         }
@@ -436,6 +533,24 @@ namespace Dapper.Tests
             Assert.Equal(200, foo.Value);
         }
 
+        [Fact]
+        public void Issue2067_TestCustomValueCollection()
+        {
+            SqlMapper.AddTypeHandler(RatingValueHandler.Default);
+
+            var parameters = new
+            {
+                ListOfRatingValues = new List<RatingValue>
+                {
+                    new() { Value = 1 },
+                    new() { Value = 2 },
+                }
+            };
+
+            var result = connection.Query<int>("SELECT 1 WHERE 1 IN @ListOfRatingValues", parameters).Single();
+            Assert.Equal(1, result);
+        }
+
         public class StringListTypeHandler : SqlMapper.TypeHandler<List<string>>
         {
             private StringListTypeHandler()
@@ -751,6 +866,41 @@ namespace Dapper.Tests
             public Blarg SomeBlargValue { get; }
         }
 
+        [Fact]
+        public void Issue1900_HandlerRegisteredNullableStruct_Unchanged()
+        {
+            Issue1900_PointHandler.Register();
+
+            var row = connection.Query<Issue1900_Point?>("SELECT 5").Single();
+
+            Assert.Equal(new Issue1900_Point(5), row);
+            Assert.Equal(typeof(Issue1900_Point?), Issue1900_PointHandler.LastDestinationType); // handler still sees T?, not T
+        }
+
+        public readonly struct Issue1900_Point
+        {
+            public Issue1900_Point(int value) => Value = value;
+            public int Value { get; }
+        }
+
+        public class Issue1900_PointHandler : SqlMapper.ITypeHandler
+        {
+            public static void Register() => SqlMapper.AddTypeHandler(typeof(Issue1900_Point), Instance);
+            private Issue1900_PointHandler() { }
+            private static readonly Issue1900_PointHandler Instance = new();
+            public static Type? LastDestinationType { get; private set; }
+
+            object? SqlMapper.ITypeHandler.Parse(Type destinationType, object value)
+            {
+                LastDestinationType = destinationType;
+                Assert.IsType<int>(value); // checking not DbNull etc
+                return new Issue1900_Point((int)value);
+            }
+
+            void SqlMapper.ITypeHandler.SetValue(IDbDataParameter parameter, object value)
+                => parameter.Value = value is Issue1900_Point point ? point.Value : value;
+        }
+
         [Theory]
         [InlineData(true)]
         [InlineData(false)]
@@ -874,6 +1024,57 @@ namespace Dapper.Tests
             public bool Equals(Issue1959_Raw other)
                 => other.Value == Value;
             public override string ToString() => Value.ToString();
+        }
+    }
+
+    [Collection(NonParallelDefinition.Name)]
+    public class TypeHandlerLateRegistrationTests
+    {
+        public class LateHandled
+        {
+            public string? Value { get; set; }
+        }
+
+        private class LateHandledRow
+        {
+            public LateHandled? X { get; set; }
+        }
+
+        private class LateHandledHandler : SqlMapper.TypeHandler<LateHandled>
+        {
+            public override LateHandled Parse(object value) => new LateHandled { Value = (string)value };
+            public override void SetValue(IDbDataParameter parameter, LateHandled? value) => parameter.Value = value?.Value;
+        }
+
+        [Fact] // a handler registered after a deserializer has been compiled (and cached) for the
+        // containing type must still be honored: registration purges the compiled caches
+        public void AddTypeHandler_AfterDeserializerCompiled_IsHonored()
+        {
+            try
+            {
+                using (var r1 = new TypeMappingRegressionTests.SingleRowDataReader(
+                    ["X"], [typeof(string)], [DBNull.Value]))
+                {
+                    var parser = r1.GetRowParser<LateHandledRow>();
+                    r1.Read();
+                    // compiles and caches a deserializer while no handler is registered
+                    Assert.Null(parser(r1).X);
+                }
+
+                SqlMapper.AddTypeHandler(new LateHandledHandler());
+
+                using (var r2 = new TypeMappingRegressionTests.SingleRowDataReader(
+                    ["X"], [typeof(string)], ["abc"]))
+                {
+                    var parser = r2.GetRowParser<LateHandledRow>();
+                    r2.Read();
+                    Assert.Equal("abc", parser(r2).X?.Value);
+                }
+            }
+            finally
+            {
+                SqlMapper.ResetTypeHandlers();
+            }
         }
     }
 }
