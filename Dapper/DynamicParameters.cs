@@ -242,6 +242,7 @@ namespace Dapper
                 outputCallbacks?.ForEach(generator => generator());
             }
 
+            ParameterNameLookup? paramLookup = null;
             foreach (var param in parameters.Values)
             {
                 if (param.CameFromTemplate) continue;
@@ -271,16 +272,12 @@ namespace Dapper
                 }
                 else
                 {
-                    bool add = !command.Parameters.Contains(name);
-                    IDbDataParameter p;
-                    if (add)
+                    var p = ParameterNameLookup.Find(command, name, ref paramLookup);
+                    bool add = p is null;
+                    if (p is null)
                     {
                         p = command.CreateParameter();
                         p.ParameterName = name;
-                    }
-                    else
-                    {
-                        p = (IDbDataParameter)command.Parameters[name];
                     }
 
                     p.Direction = param.ParameterDirection;
@@ -321,6 +318,109 @@ namespace Dapper
 
             // note: most non-privileged implementations would use: this.ReplaceLiterals(command);
             if (literals.Count != 0) SqlMapper.ReplaceLiterals(this, command, literals);
+        }
+
+        /// <summary>
+        /// Finds an existing parameter by name, with the same answer as the provider's own
+        /// Contains/indexer, but without an O(n) provider scan per parameter for large commands
+        /// (#1537). Providers disagree on how names compare (ordinal on SQLite, culture-aware
+        /// ignore-case on SqlClient, prefix-insensitive on others), so the map is keyed on a
+        /// deliberately coarse form of the name: a miss there means no provider could match,
+        /// a single exact hit is the provider's match too, and anything in between is left to
+        /// the provider.
+        /// </summary>
+        private sealed class ParameterNameLookup : IEqualityComparer<string>
+        {
+            // coarse key => the only parameter with that key, or null when several share it
+            private readonly Dictionary<string, IDbDataParameter?> byKey;
+            private int tracked, unkeyable;
+
+            private ParameterNameLookup() => byKey = new Dictionary<string, IDbDataParameter?>(this);
+
+            public static IDbDataParameter? Find(IDbCommand command, string name, ref ParameterNameLookup? lookup)
+            {
+                var parameters = command.Parameters;
+                if (lookup is null)
+                {
+                    // don't pay for the map on small commands
+                    if (parameters.Count <= 10) return FindViaProvider(parameters, name);
+                    lookup = new ParameterNameLookup();
+                }
+                return lookup.FindCore(parameters, name);
+            }
+
+            private static IDbDataParameter? FindViaProvider(IDataParameterCollection parameters, string name)
+                => parameters.Contains(name) ? (IDbDataParameter)parameters[name] : null;
+
+            private IDbDataParameter? FindCore(IDataParameterCollection parameters, string name)
+            {
+                // catch up with anything added since last time: ours, list expansions, ICustomQueryParameter
+                int count = parameters.Count;
+                if (count < tracked)
+                {
+                    byKey.Clear();
+                    tracked = unkeyable = 0;
+                }
+                for (; tracked < count; tracked++)
+                {
+                    var existing = (IDbDataParameter)parameters[tracked]!;
+                    var existingName = existing.ParameterName;
+                    if (IsKeyable(existingName))
+                    {
+                        byKey[existingName] = byKey.ContainsKey(existingName) ? null : existing;
+                    }
+                    else
+                    {
+                        unkeyable++;
+                    }
+                }
+
+                if (unkeyable == 0 && IsKeyable(name))
+                {
+                    if (!byKey.TryGetValue(name, out var single)) return null;
+                    if (single is not null && string.Equals(single.ParameterName, name, StringComparison.Ordinal)) return single;
+                }
+                return FindViaProvider(parameters, name);
+            }
+
+            // the coarse key is the ASCII letters and digits, ignoring case; anything non-ASCII is
+            // not keyable, since culture-aware comparisons can equate different characters there
+            private static bool IsKeyable(string? name)
+            {
+                if (name is null) return false;
+                foreach (char c in name)
+                {
+                    if (c > '\u007f') return false;
+                }
+                return true;
+            }
+
+            private static char KeyChar(char c) => c is >= 'a' and <= 'z' ? (char)(c - 32) : c;
+
+            private static bool IsKeyChar(char c) => c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9');
+
+            bool IEqualityComparer<string>.Equals(string? x, string? y)
+            {
+                if (x is null || y is null) return x is null && y is null;
+                int i = 0, j = 0;
+                while (true)
+                {
+                    while (i < x.Length && !IsKeyChar(x[i])) i++;
+                    while (j < y.Length && !IsKeyChar(y[j])) j++;
+                    if (i == x.Length || j == y.Length) return i == x.Length && j == y.Length;
+                    if (KeyChar(x[i++]) != KeyChar(y[j++])) return false;
+                }
+            }
+
+            int IEqualityComparer<string>.GetHashCode(string name)
+            {
+                int hash = 17;
+                foreach (char c in name)
+                {
+                    if (IsKeyChar(c)) hash = (hash * 31) + KeyChar(c);
+                }
+                return hash;
+            }
         }
 
         /// <summary>
