@@ -167,7 +167,7 @@ namespace Dapper.Tests
         public void TestCustomTypeMap()
         {
             // default mapping
-            var item = connection.Query<TypeWithMapping>("Select 'AVal' as A, 'BVal' as B").Single();
+            var item = connection.Query<TypeWithMapping>("Select 'AVal' as A, 'BVal' as B, 'CVal' as C").Single();
             Assert.Equal("AVal", item.A);
             Assert.Equal("BVal", item.B);
 
@@ -176,13 +176,13 @@ namespace Dapper.Tests
                 (type, columnName) => type.GetProperties().FirstOrDefault(prop => GetDescriptionFromAttribute(prop) == columnName)!);
             SqlMapper.SetTypeMap(typeof(TypeWithMapping), map);
 
-            item = connection.Query<TypeWithMapping>("Select 'AVal' as A, 'BVal' as B").Single();
+            item = connection.Query<TypeWithMapping>("Select 'AVal' as A, 'BVal' as B, 'CVal' as C").Single();
             Assert.Equal("BVal", item.A);
             Assert.Equal("AVal", item.B);
 
             // reset to default
             SqlMapper.SetTypeMap(typeof(TypeWithMapping), null);
-            item = connection.Query<TypeWithMapping>("Select 'AVal' as A, 'BVal' as B").Single();
+            item = connection.Query<TypeWithMapping>("Select 'AVal' as A, 'BVal' as B, 'CVal' as C").Single();
             Assert.Equal("AVal", item.A);
             Assert.Equal("BVal", item.B);
         }
@@ -531,6 +531,24 @@ namespace Dapper.Tests
             var foo = connection.Query<RatingValue>("SELECT 200 AS CategoryRating").Single();
 
             Assert.Equal(200, foo.Value);
+        }
+
+        [Fact]
+        public void Issue2067_TestCustomValueCollection()
+        {
+            SqlMapper.AddTypeHandler(RatingValueHandler.Default);
+
+            var parameters = new
+            {
+                ListOfRatingValues = new List<RatingValue>
+                {
+                    new() { Value = 1 },
+                    new() { Value = 2 },
+                }
+            };
+
+            var result = connection.Query<int>("SELECT 1 WHERE 1 IN @ListOfRatingValues", parameters).Single();
+            Assert.Equal(1, result);
         }
 
         public class StringListTypeHandler : SqlMapper.TypeHandler<List<string>>
