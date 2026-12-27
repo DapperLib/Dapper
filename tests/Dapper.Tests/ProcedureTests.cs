@@ -426,6 +426,7 @@ end");
         [InlineData("cOmmiT", CommandType.Text)]
         [InlineData("rOllbAck", CommandType.Text)]
         [InlineData("reVErt", CommandType.Text)]
+        [InlineData("bEgIn", CommandType.Text)]
 
         // comments imply text
         [InlineData("foo--bar", CommandType.Text)]
