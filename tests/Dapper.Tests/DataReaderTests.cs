@@ -301,6 +301,32 @@ select 'def' as Name, 2 as Type, 4.0 as Value, 2 as Id, 'qwe' as Name")))
         }
 
         [Fact]
+        public void Issue1822_DbDataReaderRowParserForScalarsAndClasses()
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "select 'test' as Name, 42 as Id";
+            using DbDataReader reader = command.ExecuteReader();
+            Assert.True(reader.Read());
+
+            Func<DbDataReader, string> asString = reader.GetRowParser<string>();
+            Assert.Equal("test", asString(reader));
+
+            Func<DbDataReader, int> asInt = reader.GetRowParser<int>(startIndex: 1);
+            Assert.Equal(42, asInt(reader));
+
+            Func<DbDataReader, int?> asNullableInt = reader.GetRowParser<int?>(startIndex: 1);
+            Assert.Equal(42, asNullableInt(reader));
+
+            Func<DbDataReader, object> asObject = reader.GetRowParser<object>(typeof(HazNameId));
+            Assert.Equal(42, Assert.IsType<HazNameId>(asObject(reader)).Id);
+
+            Func<DbDataReader, HazNameId> asClass = reader.GetRowParser<HazNameId>();
+            var obj = asClass(reader);
+            Assert.Equal("test", obj.Name);
+            Assert.Equal(42, obj.Id);
+        }
+
+        [Fact]
         public void GetFieldValue_ErrorMessageShowsTheValue()
         {
             // the message names the value that was read whichever reader method read it; on the

@@ -181,11 +181,9 @@ namespace Dapper
         {
             concreteType ??= typeof(T);
             var func = GetDeserializer(concreteType, reader, startIndex, length, returnNullIfFirstMissing);
-            if (func.Method.ReturnType != typeof(T))
-            { // Always use a wrapper: this works for value and ref types (delegate casting is not an option).
-                return _ => (T)func(_);
-            }
-            return (Func<DbDataReader, T>)(Delegate)func;
+            // use the deserializer directly when its delegate type is already compatible (typically for
+            // classes); otherwise (value types, and scalars such as string) wrap it with a cast
+            return func as Func<DbDataReader, T> ?? (r => (T)func(r));
         }
     }
 }
