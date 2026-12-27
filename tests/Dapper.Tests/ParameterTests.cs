@@ -31,6 +31,103 @@ namespace Dapper.Tests
     public abstract class ParameterTests<TProvider> : TestBase<TProvider> where TProvider : DatabaseProvider
     {
         [Theory]
+        [InlineData(null, false)]
+        [InlineData(null, true)]
+        [InlineData(DbType.AnsiString, false)]
+        [InlineData(DbType.AnsiString, true)]
+        [InlineData(DbType.String, false)]
+        [InlineData(DbType.String, true)]
+        [InlineData(DbType.Object, false)]
+        [InlineData(DbType.Object, true)]
+        public async Task Issue1787_DbStringListExpandsWithExplicitDbType(DbType? dbType, bool async)
+        {
+            var parameters = new DynamicParameters();
+            parameters.Add("ids", new[]
+            {
+                new DbString { Value = "foo", IsAnsi = true, IsFixedLength = true, Length = 3 },
+                new DbString { Value = "bar", Length = 9 }
+            }, dbType);
+            const string sql = "select count(*) from (values ('foo'), ('bar'), ('baz')) t(id) where id in @ids";
+            int count = async ? await connection.QuerySingleAsync<int>(sql, parameters)
+                : connection.QuerySingle<int>(sql, parameters);
+            Assert.Equal(2, count);
+        }
+
+        [Theory]
+        [InlineData(false, false)]
+        [InlineData(false, true)]
+        [InlineData(true, false)]
+        [InlineData(true, true)]
+        public async Task Issue1787_EmptyAndNullDbStringValues(bool empty, bool async)
+        {
+            var parameters = new DynamicParameters();
+            parameters.Add("ids", empty ? Array.Empty<DbString>() : new[]
+            {
+                new DbString { IsAnsi = true, Value = "foo" },
+                new DbString { IsAnsi = true, Value = null }
+            }, DbType.AnsiString);
+            const string sql = "select count(*) from (values ('foo'), ('bar')) t(id) where id in @ids";
+            int count = async ? await connection.QuerySingleAsync<int>(sql, parameters)
+                : connection.QuerySingle<int>(sql, parameters);
+            Assert.Equal(empty ? 0 : 1, count);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Issue1787_DbStringListPreservesItemMetadata(bool useIterator)
+        {
+            var values = new[]
+            {
+                new DbString { Value = "foo", IsAnsi = true, IsFixedLength = true, Length = 3 },
+                new DbString { Value = "bar", Length = 9 }
+            };
+            var parameters = new DynamicParameters();
+            parameters.Add("ids", useIterator ? values.Select(value => value) : values, DbType.AnsiString);
+            using var command = connection.CreateCommand();
+            command.CommandText = "select 1 where 'foo' in @ids";
+            parameters.AddParameters(command);
+            Assert.Equal(2, command.Parameters.Count);
+            var first = (IDbDataParameter)command.Parameters["ids1"];
+            var second = (IDbDataParameter)command.Parameters["ids2"];
+            Assert.Equal(DbType.AnsiStringFixedLength, first.DbType);
+            Assert.Equal(3, first.Size);
+            Assert.Equal("foo", first.Value);
+            Assert.Equal(DbType.String, second.DbType);
+            Assert.Equal(9, second.Size);
+            Assert.Equal("bar", second.Value);
+            Assert.Contains("(@ids1,@ids2)", command.CommandText);
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData(DbType.AnsiString)]
+        public void Issue1787_RegisteredListHandlerTakesPrecedence(DbType? dbType)
+        {
+            SqlMapper.AddTypeHandler(new DbStringArrayHandler());
+            try
+            {
+                var parameters = new DynamicParameters();
+                parameters.Add("ids", new[] { new DbString { Value = "foo" } }, dbType);
+                Assert.Equal("foo", connection.QuerySingle<string>("select @ids", parameters));
+            }
+            finally
+            {
+                SqlMapper.AddTypeHandler(typeof(DbString[]), null!);
+            }
+        }
+
+        private sealed class DbStringArrayHandler : SqlMapper.TypeHandler<DbString[]>
+        {
+            public override DbString[] Parse(object value) => throw new NotSupportedException();
+            public override void SetValue(IDbDataParameter parameter, DbString[]? value)
+            {
+                parameter.DbType = DbType.AnsiString;
+                parameter.Value = value![0].Value;
+            }
+        }
+
+        [Theory]
         [InlineData(true)]
         [InlineData(false)]
         public void TemplateCacheRespectsRemoveUnused(bool firstRemoveUnused)

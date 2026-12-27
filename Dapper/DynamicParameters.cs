@@ -271,7 +271,7 @@ namespace Dapper
                 {
                     ((SqlMapper.ICustomQueryParameter)val!).AddParameter(command, name);
                 }
-                else if (dbType == EnumerableMultiParameter)
+                else if (dbType == EnumerableMultiParameter || (handler is null && val is IEnumerable<DbString>))
                 {
 #pragma warning disable 612, 618
                     SqlMapper.PackListParameters(command, name, val);
