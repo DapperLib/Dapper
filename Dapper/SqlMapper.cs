@@ -2204,8 +2204,8 @@ namespace Dapper
             // initially we tried TVP, however it performs quite poorly.
             // keep in mind SQL support up to 2000 params easily in sp_executesql, needing more is rare
 
-            bool isDbString = value is IEnumerable<DbString>;
-            if (FeatureSupport.Get(command.Connection).Arrays && !isDbString)
+            bool isCustomQueryParameter = value is IEnumerable<ICustomQueryParameter>;
+            if (FeatureSupport.Get(command.Connection).Arrays && !isCustomQueryParameter)
             {
                 var arrayParm = command.CreateParameter();
                 arrayParm.Value = SanitizeParameterValue(value);
@@ -2236,15 +2236,15 @@ namespace Dapper
                             {
                                 throw new NotSupportedException("The first item in a list-expansion cannot be null");
                             }
-                            if (!isDbString)
+                            if (!isCustomQueryParameter)
                             {
                                 dbType = LookupDbType(item.GetType(), "", true, out handler);
                             }
                         }
                         var nextName = namePrefix + count.ToString();
-                        if (isDbString && item is DbString str)
+                        if (isCustomQueryParameter && item is ICustomQueryParameter customParameter)
                         {
-                            str.AddParameter(command, nextName);
+                            customParameter.AddParameter(command, nextName);
                         }
                         else
                         {
@@ -2279,7 +2279,7 @@ namespace Dapper
                             command.Parameters.Add(listParam);
                         }
                     }
-                    if (Settings.PadListExpansions && !isDbString && lastValue is not null)
+                    if (Settings.PadListExpansions && !isCustomQueryParameter && lastValue is not null)
                     {
                         int padCount = GetListPaddingExtraCount(count);
                         for (int i = 0; i < padCount; i++)

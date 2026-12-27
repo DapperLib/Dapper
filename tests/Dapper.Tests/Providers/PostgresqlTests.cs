@@ -90,6 +90,27 @@ namespace Dapper.Tests
             Assert.Equal(2L, count);
         }
 
+        private sealed class TextListItem(string value) : SqlMapper.ICustomQueryParameter
+        {
+            public void AddParameter(IDbCommand command, string name)
+            {
+                var p = command.CreateParameter();
+                p.ParameterName = name;
+                p.DbType = DbType.String;
+                p.Value = value;
+                command.Parameters.Add(p);
+            }
+        }
+
+        [FactPostgresql]
+        public void CustomQueryParameterListsExpandForArrayProviders()
+        {
+            using var conn = GetOpenNpgsqlConnection();
+            var ids = new[] { new TextListItem("foo"), new TextListItem("bar") };
+            const string sql = "select count(*) from (values ('foo'),('bar'),('baz')) t(id) where id in @ids";
+            Assert.Equal(2L, conn.QuerySingle<long>(sql, new { ids }));
+        }
+
         public class TheoryPostgresqlAttribute : TheoryAttribute
         {
             public TheoryPostgresqlAttribute() => Skip = new FactPostgresqlAttribute().Skip;
