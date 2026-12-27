@@ -955,7 +955,7 @@ namespace Dapper
             try
             {
                 if (wasClosed) await cnn.TryOpenAsync(command.CancellationToken).ConfigureAwait(false);
-                reader = await ExecuteReaderWithFlagsFallbackAsync(cmd, wasClosed, GetMultiMapBehavior(command, info), command.CancellationToken).ConfigureAwait(false);
+                reader = await ExecuteReaderWithFlagsFallbackAsync(cmd, wasClosed, CommandBehavior.SequentialAccess | CommandBehavior.SingleResult, command.CancellationToken).ConfigureAwait(false);
                 if (command.Buffered)
                 {
                     return await ReadMultiMapBufferedAsync(reader, command, splitOn, identity, info,
@@ -1026,7 +1026,7 @@ namespace Dapper
             try
             {
                 if (wasClosed) await cnn.TryOpenAsync(command.CancellationToken).ConfigureAwait(false);
-                reader = await ExecuteReaderWithFlagsFallbackAsync(cmd, wasClosed, GetMultiMapBehavior(command, info), command.CancellationToken).ConfigureAwait(false);
+                reader = await ExecuteReaderWithFlagsFallbackAsync(cmd, wasClosed, CommandBehavior.SequentialAccess | CommandBehavior.SingleResult, command.CancellationToken).ConfigureAwait(false);
                 if (command.Buffered)
                 {
                     return await ReadMultiMapBufferedAsync(reader, command, splitOn, identity, info,
@@ -1045,11 +1045,6 @@ namespace Dapper
             }
         }
 
-        private static CommandBehavior GetMultiMapBehavior(CommandDefinition command, CacheInfo info)
-            => command.Buffered && info.Deserializer is { HasOnlyShortColumns: true }
-                ? CommandBehavior.SingleResult
-                : CommandBehavior.SequentialAccess | CommandBehavior.SingleResult;
-
         private static async Task<List<TReturn>> ReadMultiMapBufferedAsync<TReturn>(DbDataReader reader, CommandDefinition command, string splitOn, Identity identity, CacheInfo info,
             Func<Func<DbDataReader, object>, Func<DbDataReader, object>[], Func<DbDataReader, TReturn>> createMapper)
         {
@@ -1062,13 +1057,6 @@ namespace Dapper
                 deserializer = info.Deserializer = new DeserializerState(hash, deserializers[0], deserializers.Skip(1).ToArray());
                 if (command.AddToCache) SetQueryCache(identity, info);
             }
-
-#if NET5_0_OR_GREATER
-            if (!deserializer.HasOnlyShortColumns && reader is IDbColumnSchemaGenerator schema)
-            {
-                deserializer.HasOnlyShortColumns = schema.GetColumnSchema().All(column => column.IsLong != true);
-            }
-#endif
 
             var mapIt = createMapper(deserializer.Func, deserializer.OtherDeserializers!);
             var buffer = new List<TReturn>();

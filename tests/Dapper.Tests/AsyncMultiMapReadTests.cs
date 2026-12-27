@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.Data;
-using System.Data.Common;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Data.Sqlite;
@@ -34,37 +32,6 @@ public class AsyncMultiMapReadTests
         Assert.Equal(1, reader.NextResultAsyncCalls);
         Assert.All(reader.Tokens, token => Assert.Equal(cts.Token, token));
         Assert.True(reader.IsDisposed);
-    }
-
-    [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task RepeatedQuery_DropsSequentialAccessOnlyWhenBufferedWithoutLongColumns(bool typeArray, bool isLong)
-    {
-        var actual = new List<CommandBehavior>();
-        using var connection = new FakeConnection
-        {
-            CreateReader = behavior =>
-            {
-                actual.Add(behavior & CommandBehavior.SequentialAccess);
-                return new CountingReader { IsLong = isLong };
-            }
-        };
-
-        foreach (var flags in new[] { CommandFlags.Buffered, CommandFlags.Buffered, CommandFlags.None })
-        {
-            var rows = await QueryAsync(connection, typeArray, $"{Sql} where TypeArray = {typeArray} and IsLong = {isLong}", (foo, bar) => (foo.Id, bar.OtherId), flags: flags);
-            Assert.Equal((1, 2), Assert.Single(rows));
-        }
-
-#if NET5_0_OR_GREATER
-        var repeated = isLong ? CommandBehavior.SequentialAccess : CommandBehavior.Default;
-#else
-        var repeated = CommandBehavior.SequentialAccess;
-#endif
-        Assert.Equal(new[] { CommandBehavior.SequentialAccess, repeated, CommandBehavior.SequentialAccess }, actual);
     }
 
     [Theory]
@@ -126,11 +93,7 @@ public class AsyncMultiMapReadTests
     private sealed class Bar { public int OtherId { get; set; } }
 
     private sealed class CountingReader() : SingleRowDataReader(["Id", "OtherId"], [typeof(int), typeof(int)], [1, 2])
-#if NET5_0_OR_GREATER
-        , IDbColumnSchemaGenerator
-#endif
     {
-        public bool IsLong { get; set; }
         public int ReadCalls { get; private set; }
         public int ReadAsyncCalls { get; private set; }
         public int NextResultCalls { get; private set; }
@@ -138,15 +101,6 @@ public class AsyncMultiMapReadTests
         public List<CancellationToken> Tokens { get; } = [];
         public Exception? NextResultError { get; set; }
         public bool IsDisposed { get; private set; }
-
-#if NET5_0_OR_GREATER
-        public ReadOnlyCollection<DbColumn> GetColumnSchema() => Array.AsReadOnly<DbColumn>([new Column(false), new Column(IsLong)]);
-
-        private sealed class Column : DbColumn
-        {
-            public Column(bool isLong) => IsLong = isLong;
-        }
-#endif
 
         public override bool Read()
         {
