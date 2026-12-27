@@ -29,6 +29,32 @@ namespace Dapper.Tests
 #endif
     public abstract class MiscTests<TProvider> : TestBase<TProvider> where TProvider : DatabaseProvider
     {
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void DapperRowCopiesMissingTrailingValuesAsNull(bool removeOriginal)
+        {
+            var rows = connection.Query("select 1 as Id union all select 2")
+                .Cast<IDictionary<string, object?>>().ToArray();
+            rows[0].Add("Added", 42);
+            rows[0].Add("Another", null);
+            var sibling = rows[1];
+            if (removeOriginal) sibling.Remove("Id");
+            var expected = sibling.Select(pair => pair).ToArray();
+            Assert.Contains(new KeyValuePair<string, object?>("Added", null), expected);
+            Assert.Contains(new KeyValuePair<string, object?>("Another", null), expected);
+            Assert.Equal(expected.Length, sibling.Count);
+            Assert.Equal(expected.Length, ((IReadOnlyDictionary<string, object?>)sibling).Count);
+            Assert.Equal(expected, sibling.ToArray());
+            var destination = new KeyValuePair<string, object?>[expected.Length + 2];
+            sibling.CopyTo(destination, 1);
+            Assert.Equal(expected, destination.Skip(1).Take(expected.Length));
+            Assert.Equal(expected.Select(pair => pair.Key), sibling.Keys);
+            Assert.Equal(expected.Select(pair => pair.Value), sibling.Values);
+            Assert.True(sibling.TryGetValue("Added", out var value));
+            Assert.Null(value);
+        }
+
         [Fact]
         public void TestNullableGuidSupport()
         {
