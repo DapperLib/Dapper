@@ -15,11 +15,22 @@ namespace Dapper
     {
         internal const DbType EnumerableMultiParameter = (DbType)(-1);
         private static readonly Dictionary<SqlMapper.Identity, Action<IDbCommand, object>> paramReaderCache = new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>();
+        private static readonly Dictionary<SqlMapper.Identity, Action<IDbCommand, object>> paramReaderCacheWithUnused = new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>();
         private readonly Dictionary<string, ParamInfo> parameters = new Dictionary<string, ParamInfo>();
         private List<object>? templates;
 
-        object? SqlMapper.IParameterLookup.this[string name] =>
-            parameters.TryGetValue(name, out ParamInfo? param) ? param.Value : null;
+        object? SqlMapper.IParameterLookup.this[string name]
+        {
+            get
+            {
+                if (parameters.TryGetValue(name, out ParamInfo? param)) return param.Value;
+                foreach (var pair in parameters)
+                {
+                    if (string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase)) return pair.Value.Value;
+                }
+                return null;
+            }
+        }
 
         /// <summary>
         /// construct a dynamic parameter bag
@@ -185,17 +196,20 @@ namespace Dapper
 
             if (templates is not null)
             {
+                // The generated reader embeds the filtering decision; do not share it across settings.
+                bool removeUnused = RemoveUnused;
+                var cache = removeUnused ? paramReaderCache : paramReaderCacheWithUnused;
                 foreach (var template in templates)
                 {
                     var newIdent = identity.ForDynamicParameters(template.GetType());
                     Action<IDbCommand, object> appender;
 
-                    lock (paramReaderCache)
+                    lock (cache)
                     {
-                        if (!paramReaderCache.TryGetValue(newIdent, out appender!))
+                        if (!cache.TryGetValue(newIdent, out appender!))
                         {
-                            appender = SqlMapper.CreateParamInfoGenerator(newIdent, true, RemoveUnused, literals);
-                            paramReaderCache[newIdent] = appender;
+                            appender = SqlMapper.CreateParamInfoGenerator(newIdent, true, removeUnused, literals);
+                            cache[newIdent] = appender;
                         }
                     }
 
@@ -238,10 +252,11 @@ namespace Dapper
                 var isCustomQueryParameter = val is SqlMapper.ICustomQueryParameter;
 
                 SqlMapper.ITypeHandler? handler = null;
-                if (dbType is null && val is not null && !isCustomQueryParameter)
+                if (val is not null && !isCustomQueryParameter)
                 {
 #pragma warning disable 618
-                    dbType = SqlMapper.LookupDbType(val.GetType(), name, true, out handler);
+                    var inferredDbType = SqlMapper.LookupDbType(val.GetType(), name, dbType is null, out handler);
+                    dbType ??= inferredDbType;
 #pragma warning disable 618
                 }
                 if (isCustomQueryParameter)
@@ -324,8 +339,11 @@ namespace Dapper
             var paramInfo = parameters[Clean(name)];
             var attachedParam = paramInfo.AttachedParam;
             object? val = attachedParam is null ? paramInfo.Value : attachedParam.Value;
-            if (val == DBNull.Value)
+            if (val is null || val == DBNull.Value)
             {
+                // some providers surface a null output parameter as a null
+                // Value rather than DBNull.Value; treat both the same rather
+                // than unboxing null to a value type (NullReferenceException)
                 if (default(T) is not null)
                 {
                     throw new ApplicationException("Attempting to cast a DBNull to a non nullable type! Note that out/return parameters will not have updated values until the data stream completes (after the 'foreach' for Query(..., buffered: false), or after the GridReader has been disposed for QueryMultiple)");

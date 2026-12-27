@@ -1949,7 +1949,7 @@ namespace Dapper
             cmd.CommandText = CompiledRegex.PseudoPositional.Replace(cmd.CommandText, match =>
             {
                 string key = match.Groups[1].Value;
-                if (!consumed.Add(key))
+                if (consumed.Contains(key))
                 {
                     throw new InvalidOperationException("When passing parameters by position, each parameter can only be referenced once");
                 }
@@ -2005,6 +2005,13 @@ namespace Dapper
                 if (typeHandlers.TryGetValue(type, out ITypeHandler? handler))
                 {
                     return GetHandlerDeserializer(handler, type, startBound);
+                }
+                // Nullable<T> for a multi-column struct T: map onto T itself (a boxed T unboxes to T? at the call site).
+                // Value tuples already handle T? themselves; multi-map splits need null for a missing split, which a struct map can't express
+                if (!returnNullIfFirstMissing && type.IsValueType
+                    && Nullable.GetUnderlyingType(type) is { } nullableOf && !IsValueTuple(nullableOf))
+                {
+                    return GetTypeDeserializer(nullableOf, reader, startBound, length, returnNullIfFirstMissing);
                 }
                 return GetTypeDeserializer(type, reader, startBound, length, returnNullIfFirstMissing);
             }
@@ -2196,7 +2203,8 @@ namespace Dapper
             // initially we tried TVP, however it performs quite poorly.
             // keep in mind SQL support up to 2000 params easily in sp_executesql, needing more is rare
 
-            if (FeatureSupport.Get(command.Connection).Arrays)
+            bool isDbString = value is IEnumerable<DbString>;
+            if (FeatureSupport.Get(command.Connection).Arrays && !isDbString)
             {
                 var arrayParm = command.CreateParameter();
                 arrayParm.Value = SanitizeParameterValue(value);
@@ -2209,7 +2217,6 @@ namespace Dapper
                 var list = value as IEnumerable;
                 var count = 0;
                 bool isString = value is IEnumerable<string>;
-                bool isDbString = value is IEnumerable<DbString>;
                 DbType? dbType = null;
 
                 int splitAt = SqlMapper.Settings.InListStringSplitCount;
@@ -2219,6 +2226,7 @@ namespace Dapper
                 if (list is not null && !viaSplit)
                 {
                     object? lastValue = null;
+                    SqlMapper.ITypeHandler? handler = null;
                     foreach (var item in list)
                     {
                         if (++count == 1) // first item: fetch some type info
@@ -2229,7 +2237,7 @@ namespace Dapper
                             }
                             if (!isDbString)
                             {
-                                dbType = LookupDbType(item.GetType(), "", true, out var handler);
+                                dbType = LookupDbType(item.GetType(), "", true, out handler);
                             }
                         }
                         var nextName = namePrefix + count.ToString();
@@ -2250,14 +2258,23 @@ namespace Dapper
                                 }
                             }
 
-                            var tmp = listParam.Value = SanitizeParameterValue(item);
-                            if (tmp is not null && tmp is not DBNull)
-                                lastValue = tmp; // only interested in non-trivial values for padding
-
-                            if (DynamicParameters.ShouldSetDbType(dbType) && listParam.DbType != dbType.GetValueOrDefault())
+                            if (handler is null)
                             {
-                                listParam.DbType = dbType.GetValueOrDefault();
+                                var tmp = listParam.Value = SanitizeParameterValue(item);
+                                if (tmp is not null && tmp is not DBNull)
+                                    lastValue = tmp; // only interested in non-trivial values for padding
+
+                                if (DynamicParameters.ShouldSetDbType(dbType) && listParam.DbType != dbType.GetValueOrDefault())
+                                {
+                                    listParam.DbType = dbType.GetValueOrDefault();
+                                }
                             }
+                            else
+                            {
+                                if (DynamicParameters.ShouldSetDbType(dbType)) listParam.DbType = dbType.GetValueOrDefault();
+                                handler.SetValue(listParam, item ?? DBNull.Value);
+                            }
+
                             command.Parameters.Add(listParam);
                         }
                     }
@@ -2444,7 +2461,7 @@ namespace Dapper
             var list = new List<PropertyInfo>(16);
             foreach (var p in parameters)
             {
-                if (Regex.IsMatch(sql, @"[?@:$]" + p.Name + @"([^\p{L}\p{N}_]+|$)", RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant))
+                if (Regex.IsMatch(sql, @"(?:[?@$]|(?<!:):)" + p.Name + @"([^\p{L}\p{N}_]+|$)", RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant))
                     list.Add(p);
             }
             return list;
@@ -2555,9 +2572,15 @@ namespace Dapper
         internal static IList<LiteralToken> GetLiteralTokens(string sql)
         {
             if (string.IsNullOrEmpty(sql)) return LiteralToken.None;
+#if NETFRAMEWORK
+            // IndexOf is cheaper than the .NET Framework regex's initial scan.
+            int startIndex = sql.IndexOf('{');
+            if (startIndex < 0 || !CompiledRegex.LiteralTokens.IsMatch(sql, startIndex)) return LiteralToken.None;
+            var matches = CompiledRegex.LiteralTokens.Matches(sql, startIndex);
+#else
             if (!CompiledRegex.LiteralTokens.IsMatch(sql)) return LiteralToken.None;
-
             var matches = CompiledRegex.LiteralTokens.Matches(sql);
+#endif
             var found = new HashSet<string>(StringComparer.Ordinal);
             var list = new List<LiteralToken>(matches.Count);
             foreach (Match match in matches)
@@ -2635,6 +2658,20 @@ namespace Dapper
                 // The generated code loads the parameter instance and calls a public getter without arguments.
                 if (p.GetIndexParameters().Length == 0 && p.GetGetMethod() is { IsStatic: false })
                     propsList.Add(p);
+            }
+
+            if (!isStruct && type.BaseType is not null && type.BaseType != typeof(object))
+            {
+                var declaringTypes = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase);
+                foreach (var p in propsList)
+                {
+                    if (!declaringTypes.TryGetValue(p.Name, out var declaringType) || declaringType.IsAssignableFrom(p.DeclaringType!))
+                    {
+                        declaringTypes[p.Name] = p.DeclaringType!;
+                    }
+                }
+                // Keep case-distinct members at the same level; only discard hidden base members.
+                propsList.RemoveAll(p => p.DeclaringType != declaringTypes[p.Name]);
             }
 
             var ctors = type.GetConstructors();

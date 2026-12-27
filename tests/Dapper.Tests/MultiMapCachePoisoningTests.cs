@@ -121,10 +121,29 @@ namespace Dapper.Tests
             }
         }
 
+        [Fact]
+        public void PseudoPositionalLeavesRepeatedNonParameterTokensAlone()
+        {
+            using var conn = new FakeConnection();
+            conn.Query<int>("select '?a?', '?a?', ?id?", new { id = 42 }).ToList();
+            Assert.Equal("select '?a?', '?a?', ?", conn.LastCommandText);
+            Assert.Equal(1, conn.LastParameterCount);
+        }
+
+        [Fact]
+        public void PseudoPositionalStillRejectsReusedParameter()
+        {
+            using var conn = new FakeConnection();
+            var ex = Assert.Throws<InvalidOperationException>(() => conn.Query<int>("select ?id?, ?id?", new { id = 42 }).ToList());
+            Assert.Equal("When passing parameters by position, each parameter can only be referenced once", ex.Message);
+        }
+
         // minimal in-memory ADO provider (no database). ConnectionString is a fixed constant so
         // both passes produce the same Dapper Identity (which keys on it) and share a cache entry.
-        private sealed class FakeConnection : DbConnection
+        public sealed class FakeConnection : DbConnection
         {
+            public int CreatedCommands, DisposedCommands;
+            public Exception? InitializationError, CommandTextError, DisposalError, ExecutionError;
             public Action? OnExecute { get; set; }
             public string? LastCommandText { get; private set; }
             public int LastParameterCount { get; private set; }
@@ -152,15 +171,33 @@ namespace Dapper.Tests
             public override void Close() { }
             public override void Open() { }
             protected override DbTransaction BeginDbTransaction(IsolationLevel il) => throw new NotSupportedException();
-            protected override DbCommand CreateDbCommand() => new FakeCommand(this);
+            protected override DbCommand CreateDbCommand()
+            {
+                CreatedCommands++;
+                return new FakeCommand(this);
+            }
         }
 
-        private sealed class FakeCommand : DbCommand
+        public sealed class FakeCommand : DbCommand
         {
             private readonly FakeConnection _conn;
             private readonly FakeParameterCollection _params = new();
             public FakeCommand(FakeConnection conn) { _conn = conn; DbConnection = conn; }
-            public override string CommandText { get; set; } = "";
+            private string commandText = "";
+            public override string CommandText
+            {
+                get => commandText;
+                set
+                {
+                    if (_conn.CommandTextError is not null) throw _conn.CommandTextError;
+                    commandText = value;
+                }
+            }
+            public bool BindByName
+            {
+                get => true;
+                set { if (_conn.InitializationError is not null) throw _conn.InitializationError; }
+            }
             public override int CommandTimeout { get; set; }
             public override CommandType CommandType { get; set; }
             public override bool DesignTimeVisible { get; set; }
@@ -171,8 +208,18 @@ namespace Dapper.Tests
             public override void Cancel() { }
             public override int ExecuteNonQuery()
             {
+                if (_conn.ExecutionError is not null) throw _conn.ExecutionError;
                 _conn.Executed(CommandText, _params.Cast<DbParameter>().ToArray());
                 return 0;
+            }
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                {
+                    _conn.DisposedCommands++;
+                    if (_conn.DisposalError is not null) throw _conn.DisposalError;
+                }
+                base.Dispose(disposing);
             }
             public override object? ExecuteScalar() => null;
             public override void Prepare() { }

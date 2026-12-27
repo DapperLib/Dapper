@@ -87,6 +87,58 @@ public class GridReaderExceptionTests
         Assert.True(reader.IsClosed);
     }
 
+    private static async Task Consume(TestGridReader grid, int mode, bool stopEarly = false)
+    {
+        var rows = mode < 2 ? grid.Read<int>(buffered: mode == 0) : await grid.ReadAsync<int>(buffered: mode == 2);
+        foreach (var value in rows) { if (stopEarly) break; }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task CollectionReadsPreservePrimaryErrors(int mode)
+    {
+        foreach (bool nextFails in new[] { false, true })
+        foreach (bool cancellation in new[] { false, true })
+        {
+            Exception expected = cancellation ? new OperationCanceledException() : new InvalidOperationException("read failed");
+            using var reader = new TestReader { ReadError = expected, NextResultError = nextFails ? new InvalidOperationException("next result failed") : null };
+            using var grid = new TestGridReader(reader);
+            Assert.Same(expected, await Record.ExceptionAsync(() => Consume(grid, mode)));
+            Assert.Equal(1, reader.NextResultCalls);
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task CollectionReadsPreserveConversionErrors(int mode)
+    {
+        using var reader = new TestReader { Value = "not an integer", NextResultError = new InvalidOperationException("next result failed") };
+        using var grid = new TestGridReader(reader);
+        await Assert.ThrowsAsync<FormatException>(() => Consume(grid, mode));
+        Assert.Equal(1, reader.NextResultCalls);
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    [InlineData(3, false)]
+    [InlineData(3, true)]
+    public async Task CollectionReadsSurfaceAdvancementErrors(int mode, bool stopEarly)
+    {
+        var expected = new InvalidOperationException("next result failed");
+        using var reader = new TestReader { NextResultError = expected };
+        using var grid = new TestGridReader(reader);
+        Assert.Same(expected, await Record.ExceptionAsync(() => Consume(grid, mode, stopEarly)));
+        Assert.Equal(1, reader.NextResultCalls);
+    }
     private sealed class TestGridReader(DbDataReader reader) : SqlMapper.GridReader(
         null!, reader,
         new SqlMapper.Identity("issue2092", CommandType.Text, new SqlConnection(), typeof(int), null));
@@ -117,6 +169,7 @@ public class GridReaderExceptionTests
 
         public override bool Read()
         {
+            if (ReadError is not null) throw ReadError;
             if (read) return false;
             read = true;
             return true;
@@ -137,7 +190,13 @@ public class GridReaderExceptionTests
         public override bool HasRows => true;
         public override int RecordsAffected => -1;
         public override int Depth => 0;
-        public override bool NextResult() => throw new NotSupportedException();
+        public override bool NextResult()
+        {
+            NextResultCalls++;
+            if (NextResultError is not null) throw NextResultError;
+            read = false;
+            return NextResultCalls < 2;
+        }
         public override IEnumerator GetEnumerator() => throw new NotSupportedException();
         public override string GetDataTypeName(int ordinal) => GetFieldType(ordinal).Name;
         public override bool GetBoolean(int ordinal) => (bool)Value;
