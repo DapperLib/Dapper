@@ -2,7 +2,7 @@
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Data;
-using System.Data.SqlClient;
+using System.Data.Common;
 using System.Linq;
 using System.Reflection;
 using Xunit;
@@ -1033,25 +1033,49 @@ namespace Dapper.Tests
             connection.Execute("CREATE TABLE #Issue1234 (Bytes VARBINARY(16) NULL);");
             try
             {
-                // Verify that the fixed handler works (can insert null)
+                // a handler that overrides SetNullValue can configure the parameter for nulls (can insert null)
                 SqlMapper.ResetTypeHandlers();
                 SqlMapper.AddTypeHandler(typeof(Issue1234Class), BinaryFixedTypeHandler.Default);
 
                 connection.Execute("INSERT INTO #Issue1234 (Bytes) VALUES (@Value);", new { Value = new Issue1234Class() });
-                connection.Execute("INSERT INTO #Issue1234 (Bytes) VALUES (@Value);", new { Value = (Issue1234Class)null });
+                connection.Execute("INSERT INTO #Issue1234 (Bytes) VALUES (@Value);", new { Value = (Issue1234Class?)null });
+                Assert.Equal(1, connection.ExecuteScalar<int>("SELECT COUNT(1) FROM #Issue1234 WHERE Bytes IS NULL;"));
 
-                // Sanity check that the original handler breaks as expected
+                // without the override, behaviour is unchanged: the DbType is left alone, so SQL Server sees nvarchar
                 SqlMapper.ResetTypeHandlers();
                 SqlMapper.AddTypeHandler(typeof(Issue1234Class), BinaryBrokenTypeHandler.Default);
 
                 connection.Execute("INSERT INTO #Issue1234 (Bytes) VALUES (@Value);", new { Value = new Issue1234Class() });
-                var exception = Assert.Throws<SqlException>(() => connection.Execute("INSERT INTO #Issue1234 (Bytes) VALUES (@Value);", new { Value = (Issue1234Class)null }));
-                Assert.Equal("Implicit conversion from data type nvarchar to varbinary is not allowed. Use the CONVERT function to run this query.", exception.Message);
+                var exception = Assert.ThrowsAny<DbException>(() => connection.Execute("INSERT INTO #Issue1234 (Bytes) VALUES (@Value);", new { Value = (Issue1234Class?)null }));
+                Assert.Contains("varbinary", exception.Message);
             }
             finally
             {
+                SqlMapper.ResetTypeHandlers();
                 connection.Execute("DROP TABLE #Issue1234;");
             }
+        }
+
+        [Fact]
+        public void Issue1234_DefaultSetNullValueOnlyAssignsDBNull()
+        {
+            using var command = connection.CreateCommand();
+            var parameter = command.CreateParameter();
+            parameter.DbType = DbType.Guid;
+            var handler = new RecordingTypeHandler();
+
+            ((SqlMapper.ITypeHandler)handler).SetValue(parameter, DBNull.Value);
+
+            Assert.Same(DBNull.Value, parameter.Value);
+            Assert.Equal(DbType.Guid, parameter.DbType);
+            Assert.False(handler.SetValueCalled);
+        }
+
+        private sealed class RecordingTypeHandler : SqlMapper.TypeHandler<Issue1234Class>
+        {
+            public bool SetValueCalled { get; private set; }
+            public override Issue1234Class Parse(object value) => new Issue1234Class();
+            public override void SetValue(IDbDataParameter parameter, Issue1234Class? value) => SetValueCalled = true;
         }
 
         public class Issue1234Class { }
@@ -1069,10 +1093,10 @@ namespace Dapper.Tests
                 return new Issue1234Class();
             }
 
-            public override void SetValue(IDbDataParameter parameter, Issue1234Class value)
+            public override void SetValue(IDbDataParameter parameter, Issue1234Class? value)
             {
                 parameter.DbType = DbType.Binary;
-                parameter.Value = BitConverter.GetBytes(value.GetHashCode());
+                parameter.Value = BitConverter.GetBytes(value!.GetHashCode());
             }
         }
 
