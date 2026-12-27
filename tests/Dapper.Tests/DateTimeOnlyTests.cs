@@ -102,6 +102,17 @@ public abstract class DateTimeOnlyTests<TProvider> : TestBase<TProvider> where T
         Assert.Equal(new DateOnly(2021, 1, 1), connection.QuerySingle<DateOnly?>("select cast('2021-01-01' as date)"));
     }
 
+    [Fact] // #2270: a string column into a DateOnly member or scalar, without a type handler
+    public void DateOnlyFromStringColumns()
+    {
+        var row = connection.QuerySingle<HazDateTimeOnly>(
+            "select 'x' as [Name], cast('2024-10-31' as varchar(10)) as [Date], cast('2024-11-01' as nvarchar(10)) as [NDate]");
+        Assert.Equal(new DateOnly(2024, 10, 31), row.Date);
+        Assert.Equal(new DateOnly(2024, 11, 1), row.NDate);
+        Assert.Equal(new DateOnly(2024, 10, 31), connection.QuerySingle<DateOnly>("select cast('2024-10-31' as varchar(10))"));
+        Assert.Equal(new DateOnly(2024, 10, 31), connection.QuerySingle<DateOnly?>("select cast('2024-10-31' as varchar(10))"));
+    }
+
     [Fact] // the pre-DateOnly reading of a date column must keep working
     public void DateColumnAsDateTime()
     {
