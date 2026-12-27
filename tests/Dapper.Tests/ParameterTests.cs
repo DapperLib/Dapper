@@ -10,6 +10,7 @@ using System.Dynamic;
 using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using Xunit;
 
 #if ENTITY_FRAMEWORK
@@ -29,6 +30,49 @@ namespace Dapper.Tests
 #endif
     public abstract class ParameterTests<TProvider> : TestBase<TProvider> where TProvider : DatabaseProvider
     {
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void TemplateCacheRespectsRemoveUnused(bool firstRemoveUnused)
+        {
+            string sql = $"select @Id /* {nameof(TemplateCacheRespectsRemoveUnused)} {typeof(TProvider).Name} {firstRemoveUnused} */";
+            foreach (bool removeUnused in new[] { firstRemoveUnused, !firstRemoveUnused, firstRemoveUnused })
+            {
+                var parameters = new DynamicParameters(new { Id = 42, Extra = 99 }) { RemoveUnused = removeUnused };
+                using var command = connection.CreateCommand();
+                command.CommandText = sql;
+                command.CommandType = CommandType.Text;
+                parameters.AddParameters(command);
+                Assert.True(command.Parameters.Contains("Id"));
+                Assert.Equal(!removeUnused, command.Parameters.Contains("Extra"));
+                Assert.Equal(removeUnused ? 1 : 2, command.Parameters.Count);
+            }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task TemplateCacheDoesNotReadUnusedGetter(bool async)
+        {
+            string sql = $"select @Id /* {nameof(TemplateCacheDoesNotReadUnusedGetter)} {typeof(TProvider).Name} {async} */";
+            var warmup = new DynamicParameters(new RemoveUnusedTemplate()) { RemoveUnused = false };
+            var filtered = new DynamicParameters(new RemoveUnusedTemplate { ThrowOnExtra = true }) { RemoveUnused = true };
+            foreach (var parameters in new[] { warmup, filtered })
+            {
+                int value = async ? await connection.QuerySingleAsync<int>(sql, parameters)
+                    : connection.QuerySingle<int>(sql, parameters);
+                Assert.Equal(42, value);
+            }
+            Assert.DoesNotContain("Extra", filtered.ParameterNames);
+        }
+
+        private sealed class RemoveUnusedTemplate
+        {
+            public int Id => 42;
+            public bool ThrowOnExtra;
+            public int Extra => ThrowOnExtra ? throw new InvalidOperationException("Unused getter must not run") : 99;
+        }
+
         public class DbDynamicParams : SqlMapper.IDynamicParameters, IEnumerable<IDbDataParameter>
         {
             private readonly List<IDbDataParameter> parameters = new List<IDbDataParameter>();
