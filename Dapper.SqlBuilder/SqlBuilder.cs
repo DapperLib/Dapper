@@ -53,9 +53,10 @@ namespace Dapper
                     : _prefix + string.Join(_joiner, this.Select(GetSql)) + _postfix;
             }
 
-            // AND binds tighter than OR, so a clause containing OR needs brackets when joined to others with AND
+            // AND binds tighter than OR, so a clause containing OR needs brackets when joined to others with AND;
+            // the closing bracket goes on its own line so that a trailing -- comment in the clause cannot swallow it
             private string GetSql(Clause clause) =>
-                Count > 1 && _joiner.Trim() == "AND" && _or.IsMatch(clause.Sql) ? "(" + clause.Sql + ")" : clause.Sql;
+                Count > 1 && _joiner.Trim() == "AND" && _or.IsMatch(clause.Sql) ? "(" + clause.Sql + "\n)" : clause.Sql;
         }
 
         public class Template

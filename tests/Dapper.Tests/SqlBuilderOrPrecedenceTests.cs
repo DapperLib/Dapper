@@ -40,8 +40,9 @@ namespace Dapper.Tests
         }
 
         [Theory]
-        [InlineData("a = 1 or b = 2", "c = 3", "WHERE (a = 1 or b = 2) AND c = 3\n")]
-        [InlineData("a = 1\nOR\nb = 2", "c = 3", "WHERE (a = 1\nOR\nb = 2) AND c = 3\n")]
+        [InlineData("a = 1 or b = 2", "c = 3", "WHERE (a = 1 or b = 2\n) AND c = 3\n")]
+        [InlineData("a = 1\nOR\nb = 2", "c = 3", "WHERE (a = 1\nOR\nb = 2\n) AND c = 3\n")]
+        [InlineData("a = 1 OR b = 2 -- note", "c = 3", "WHERE (a = 1 OR b = 2 -- note\n) AND c = 3\n")]
         [InlineData("a = 1", "b = 2", "WHERE a = 1 AND b = 2\n")]
         [InlineData("Color = @c", "order_id = @o", "WHERE Color = @c AND order_id = @o\n")]
         [InlineData("a = 1 OR b = 2", null, "WHERE a = 1 OR b = 2\n")]
