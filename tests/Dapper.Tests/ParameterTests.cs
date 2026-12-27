@@ -961,6 +961,41 @@ namespace Dapper.Tests
             Assert.Equal("abc", bar);
         }
 
+        public class CtorOrderedParameters
+        {
+            // properties are declared A, B, C but the constructor takes B, C, A; Dapper adds the
+            // parameters in constructor order (as it does for anonymous types)
+            public CtorOrderedParameters(int b, int c, int a)
+            {
+                B = b;
+                C = c;
+                A = a;
+            }
+
+            public int A { get; }
+            public int B { get; }
+            public int C { get; }
+        }
+
+        [Fact]
+        public void ParametersFollowConstructorOrderWhenPropertiesAreDeclaredInAnotherOrder()
+        {
+            // precondition: reflection reports the declaration order, so the constructor-order sort is needed
+            Assert.Equal(new[] { "A", "B", "C" }, typeof(CtorOrderedParameters).GetProperties().Select(p => p.Name));
+
+            var args = new CtorOrderedParameters(b: 2, c: 3, a: 1);
+            using var command = connection.CreateCommand();
+            command.CommandText = "select @A, @B, @C";
+            new DynamicParameters(args).AddParameters(command);
+
+            var added = command.Parameters.Cast<IDataParameter>().ToArray();
+            Assert.Equal(new[] { "B", "C", "A" }, added.Select(p => p.ParameterName));
+            Assert.Equal(new object[] { 2, 3, 1 }, added.Select(p => p.Value));
+
+            var row = connection.QuerySingle<(int A, int B, int C)>("select @A, @B, @C", args);
+            Assert.Equal((1, 2, 3), row);
+        }
+
         [Fact]
         public void TestDynamicParamNullSupport()
         {

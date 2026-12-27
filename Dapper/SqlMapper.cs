@@ -2720,11 +2720,8 @@ namespace Dapper
                         }
                         if (ok)
                         {
-                            var propsArray = new PropertyInfo[positions.Length];
-                            for (var index = 0; index < positions.Length; index++)
-                                propsArray[index] = propsList[positions[index]];
-
-                            props = propsArray;
+                            props = propsList.ToArray();
+                            Array.Sort(positions, (PropertyInfo[])props);
                         }
                     }
                 }
