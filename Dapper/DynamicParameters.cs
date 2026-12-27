@@ -16,6 +16,7 @@ namespace Dapper
     {
         internal const DbType EnumerableMultiParameter = (DbType)(-1);
         private static Dictionary<SqlMapper.Identity, Action<IDbCommand, object>> paramReaderCache = new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>();
+        private static Dictionary<SqlMapper.Identity, Action<IDbCommand, object>> paramReaderCacheWithUnused = new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>();
         private readonly Dictionary<string, ParamInfo> parameters = new Dictionary<string, ParamInfo>();
         private List<object>? templates;
 
@@ -23,10 +24,21 @@ namespace Dapper
         {
             // In-flight binders may finish using the old cache without repopulating the new one.
             Interlocked.Exchange(ref paramReaderCache, new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>());
+            Interlocked.Exchange(ref paramReaderCacheWithUnused, new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>());
         }
 
-        object? SqlMapper.IParameterLookup.this[string name] =>
-            parameters.TryGetValue(name, out ParamInfo? param) ? param.Value : null;
+        object? SqlMapper.IParameterLookup.this[string name]
+        {
+            get
+            {
+                if (parameters.TryGetValue(name, out ParamInfo? param)) return param.Value;
+                foreach (var pair in parameters)
+                {
+                    if (string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase)) return pair.Value.Value;
+                }
+                return null;
+            }
+        }
 
         /// <summary>
         /// construct a dynamic parameter bag
@@ -192,16 +204,19 @@ namespace Dapper
 
             if (templates is not null)
             {
+                // The generated reader embeds the filtering decision; do not share it across settings.
+                bool removeUnused = RemoveUnused;
+                var cache = removeUnused ? Volatile.Read(ref paramReaderCache) : Volatile.Read(ref paramReaderCacheWithUnused);
                 foreach (var template in templates)
                 {
                     var newIdent = identity.ForDynamicParameters(template.GetType());
                     Action<IDbCommand, object> appender;
-                    var cache = Volatile.Read(ref paramReaderCache);
+
                     lock (cache)
                     {
                         if (!cache.TryGetValue(newIdent, out appender!))
                         {
-                            appender = SqlMapper.CreateParamInfoGenerator(newIdent, true, RemoveUnused, literals);
+                            appender = SqlMapper.CreateParamInfoGenerator(newIdent, true, removeUnused, literals);
                             cache[newIdent] = appender;
                         }
                     }
