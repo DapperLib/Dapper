@@ -13,22 +13,26 @@ namespace Dapper.Tests;
 public class DynamicParametersCacheTests
 {
     // The retained template readers have no public count API.
-    private static int TemplateReaderCount => ((IDictionary)typeof(DynamicParameters)
-        .GetField("paramReaderCache", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!).Count;
+    private static int TemplateReaderCount => CacheCount("paramReaderCache") + CacheCount("paramReaderCacheWithUnused");
+
+    private static int CacheCount(string field) => ((IDictionary)typeof(DynamicParameters)
+        .GetField(field, BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!).Count;
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task PurgeClearsTemplateReadersBeforeNotificationAndAllowsReuse(bool async, bool noCache)
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    public async Task PurgeClearsTemplateReadersBeforeNotificationAndAllowsReuse(bool async, bool noCache, bool removeUnused)
     {
         SqlMapper.PurgeQueryCache();
         using var connection = new FakeConnection();
         async Task Execute(int id)
         {
-            var parameters = new DynamicParameters(new { Id = id });
-            var command = new CommandDefinition($"select @Id /* {id} {async} {noCache} */", parameters,
+            var parameters = new DynamicParameters(new { Id = id }) { RemoveUnused = removeUnused };
+            var command = new CommandDefinition($"select @Id /* {id} {async} {noCache} {removeUnused} */", parameters,
                 flags: noCache ? CommandFlags.NoCache : CommandFlags.None);
             if (async)
             {
