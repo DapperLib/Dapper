@@ -39,6 +39,8 @@ namespace Dapper
                 if (fieldNameLookup.ContainsKey(name)) throw new InvalidOperationException("Field already exists: " + name);
                 int oldLen = fieldNames.Length;
                 Array.Resize(ref fieldNames, oldLen + 1); // yes, this is sub-optimal, but this is not the expected common case
+                Array.Resize(ref fieldTypes, oldLen + 1);
+                fieldTypes[oldLen] = typeof(object); // added after the query, so no column type to report
                 fieldNames[oldLen] = name;
                 fieldNameLookup[name] = oldLen;
                 return oldLen;

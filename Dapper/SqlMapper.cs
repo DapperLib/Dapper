@@ -2069,7 +2069,7 @@ namespace Dapper
                         for (int i = 0; i < effectiveFieldCount; i++)
                         {
                             names[i] = r.GetName(i + startBound);
-                            types[i] = r.GetFieldType(i + startBound);
+                            types[i] = r.GetFieldType(i + startBound) ?? typeof(object);
                         }
                         table = new DapperTable(names, types);
                     }
