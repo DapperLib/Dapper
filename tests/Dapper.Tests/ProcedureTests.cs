@@ -14,6 +14,23 @@ namespace Dapper.Tests
 #endif
     public abstract class ProcedureTests<TProvider> : TestBase<TProvider> where TProvider : DatabaseProvider
     {
+        private class ParamsWithStaticProperty
+        {
+            public static string Marker => "should be ignored";
+            public int Id { get; set; }
+        }
+
+        [Fact] // a public static property on a parameter object must be ignored: the emitted
+        // parameter IL loads the instance before each getter call, which is an invalid program
+        // for a static getter (and stored procedures do no SQL-based parameter filtering)
+        public void StaticPropertyOnParameterObject_IsIgnored()
+        {
+            connection.Execute("create proc #TestProcStaticProp @Id int as select @Id");
+            var result = connection.QuerySingle<int>("#TestProcStaticProp",
+                new ParamsWithStaticProperty { Id = 42 }, commandType: CommandType.StoredProcedure);
+            Assert.Equal(42, result);
+        }
+
         [Fact]
         public void TestProcWithOutParameter()
         {
@@ -34,6 +51,81 @@ namespace Dapper.Tests
             args.Add("ID", 0, direction: ParameterDirection.Output);
             connection.Execute("#TestProcWithOutParameter", args, commandType: CommandType.StoredProcedure);
             Assert.Equal(7, args.Get<int>("ID"));
+        }
+
+        [Theory]
+        [InlineData(false, 0)]
+        [InlineData(true, 0)]
+        [InlineData(false, 1)]
+        [InlineData(true, 1)]
+        [InlineData(false, 2)]
+        [InlineData(true, 2)]
+        public void Query_CompletesOutputParameters_Issue1244(bool buffered, int resultSet)
+        {
+            var (target, args) = CreateOutputProcedure(resultSet);
+            var rows = connection.Query<int>("#Issue1244", args, buffered: buffered, commandType: CommandType.StoredProcedure).ToArray();
+            Assert.Equal(resultSet == 2 ? 1 : 0, rows.Length);
+            Assert.Equal(43, args.Get<int>("Direct"));
+            Assert.Equal(42, target.Value);
+        }
+
+        [Theory]
+        [InlineData(false, 0)]
+        [InlineData(true, 0)]
+        [InlineData(false, 1)]
+        [InlineData(true, 1)]
+        [InlineData(false, 2)]
+        [InlineData(true, 2)]
+        public async Task QueryAsync_CompletesOutputParameters_Issue1244(bool buffered, int resultSet)
+        {
+            var (target, args) = CreateOutputProcedure(resultSet);
+            var command = new CommandDefinition("#Issue1244", args, commandType: CommandType.StoredProcedure,
+                flags: buffered ? CommandFlags.Buffered : CommandFlags.None);
+            var rows = (await connection.QueryAsync<int>(command)).ToArray();
+            Assert.Equal(resultSet == 2 ? 1 : 0, rows.Length);
+            Assert.Equal(43, args.Get<int>("Direct"));
+            Assert.Equal(42, target.Value);
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public async Task QueryUnbufferedAsync_CompletesOutputParameters_Issue1244(int resultSet)
+        {
+            var (target, args) = CreateOutputProcedure(resultSet);
+            int count = 0;
+            await foreach (var value in connection.QueryUnbufferedAsync<int>("#Issue1244", args, commandType: CommandType.StoredProcedure))
+            {
+                Assert.Equal(1, value);
+                count++;
+            }
+            Assert.Equal(resultSet == 2 ? 1 : 0, count);
+            Assert.Equal(43, args.Get<int>("Direct"));
+            Assert.Equal(42, target.Value);
+        }
+
+        private (OutputTarget Target, DynamicParameters Args) CreateOutputProcedure(int resultSet)
+        {
+            connection.Execute(@"create procedure #Issue1244 @Value int output, @Direct int output, @ResultSet int as
+begin
+    set nocount on;
+    set @Value = 42;
+    set @Direct = 43;
+    if @ResultSet = 1 select 1 as Value where 1 = 0;
+    if @ResultSet = 2 select 1 as Value;
+end");
+            var target = new OutputTarget { Value = -1 };
+            var args = new DynamicParameters(target);
+            args.Output(target, x => x.Value);
+            args.Add("Direct", dbType: DbType.Int32, direction: ParameterDirection.Output);
+            args.Add("ResultSet", resultSet);
+            return (target, args);
+        }
+
+        private class OutputTarget
+        {
+            public int Value { get; set; }
         }
 
         [Fact]
@@ -92,6 +184,26 @@ namespace Dapper.Tests
             Assert.Equal("Completed successfully", p.Get<string>("ErrorDescription"));
         }
 
+        [Theory]
+        [InlineData(CommandType.StoredProcedure)]
+        [InlineData(null)] // auto
+        public void InferProcedure(CommandType? commandType)
+        {
+            connection.Execute("CREATE PROCEDURE #InferProcedure @id int AS BEGIN SELECT -@id END");
+            var result = connection.QuerySingle<int>("#InferProcedure", new { id = 42 }, commandType: commandType);
+            Assert.Equal(-42, result);
+        }
+
+        [Theory]
+        [InlineData(CommandType.Text)]
+        [InlineData(null)] // auto
+        public void InferNotProcedure(CommandType? commandType)
+        {
+            connection.Execute("CREATE PROCEDURE #InferNotProcedure @id int AS BEGIN SELECT -@id END");
+            var result = connection.QuerySingle<int>("EXEC #InferNotProcedure @id", new { id = 42 }, commandType: commandType);
+            Assert.Equal(-42, result);
+        }
+
         [Fact]
         public void SO24605346_ProcsAndStrings()
         {
@@ -106,14 +218,15 @@ namespace Dapper.Tests
                 TaxInvoiceNumber = InvoiceNumber
             }, commandType: CommandType.StoredProcedure).FirstOrDefault();
 
+            Assert.NotNull(result);
             Assert.Equal("INV0000000028PPN", result.TaxInvoiceNumber);
         }
 
         private class PracticeRebateOrders
         {
-            public string fTaxInvoiceNumber;
+            public string? fTaxInvoiceNumber;
             [System.Xml.Serialization.XmlElement(Form = System.Xml.Schema.XmlSchemaForm.Unqualified)]
-            public string TaxInvoiceNumber
+            public string? TaxInvoiceNumber
             {
                 get { return fTaxInvoiceNumber; }
                 set { fTaxInvoiceNumber = value; }
@@ -139,14 +252,14 @@ namespace Dapper.Tests
         private class Issue327_Person
         {
             public int Id { get; set; }
-            public string Name { get; set; }
+            public string? Name { get; set; }
         }
 
         private class Issue327_Magic
         {
-            public string Creature { get; set; }
-            public string SpiritAnimal { get; set; }
-            public string Location { get; set; }
+            public string? Creature { get; set; }
+            public string? SpiritAnimal { get; set; }
+            public string? Location { get; set; }
         }
 
         [Fact]
@@ -197,7 +310,7 @@ namespace Dapper.Tests
         {
             const string tempSPName = "#" + nameof(TestDateTime2PrecisionPreservedInDynamicParameters);
 
-            DateTime datetimeDefault = new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            DateTime datetimeDefault = new(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
             DateTime datetime2 = datetimeDefault.AddTicks(1); // Add 100 ns
 
             Assert.True(datetimeDefault < datetime2);
@@ -231,7 +344,7 @@ namespace Dapper.Tests
         {
             const string tempSPName = "#" + nameof(TestDateTime2LosePrecisionInDynamicParameters);
 
-            DateTime datetimeDefault = new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            DateTime datetimeDefault = new(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
             DateTime datetime2 = datetimeDefault.AddTicks(1); // Add 100 ns
 
             Assert.True(datetimeDefault < datetime2);
@@ -280,6 +393,46 @@ namespace Dapper.Tests
             exec {tempSPName}");
 
             Assert.Empty(result);
+        }
+
+        [Theory]
+        [InlineData(" ")]
+        [InlineData("\u00A0")] // nbsp
+        [InlineData("\u202F")] // narrow nbsp
+        [InlineData("\u2000")] // n quad
+        [InlineData("\t")]
+        [InlineData("\r")]
+        [InlineData("\n")]
+        public async Task Issue1986_AutoProc_Whitespace(string space)
+        {
+            var sql = "select!42".Replace("!", space);
+            var result = await connection.QuerySingleAsync<int>(sql);
+            Assert.Equal(42, result);
+        }
+
+        [Theory]
+        [InlineData("foo", CommandType.StoredProcedure)]
+        [InlineData("foo;", CommandType.Text)]
+        [InlineData("foo bar", CommandType.Text)]
+        [InlineData("foo bar;", CommandType.Text)]
+        [InlineData("vacuum", CommandType.Text)]
+        [InlineData("vacuum;", CommandType.Text)]
+        [InlineData("FOO", CommandType.StoredProcedure)]
+        [InlineData("FOO;", CommandType.Text)]
+        [InlineData("FOO BAR", CommandType.Text)]
+        [InlineData("FOO BAR;", CommandType.Text)]
+        [InlineData("VACUUM", CommandType.Text)]
+        [InlineData("VACUUM;", CommandType.Text)]
+        [InlineData("cOmmiT", CommandType.Text)]
+        [InlineData("rOllbAck", CommandType.Text)]
+        [InlineData("reVErt", CommandType.Text)]
+
+        // comments imply text
+        [InlineData("foo--bar", CommandType.Text)]
+        [InlineData("foo/*bar*/", CommandType.Text)]
+        public void InferCommandType(string sql, CommandType commandType)
+        {
+            Assert.Equal(commandType, CommandDefinition.InferCommandType(sql));
         }
     }
 }
