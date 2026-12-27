@@ -961,6 +961,89 @@ namespace Dapper.Tests
             Assert.Equal("abc", bar);
         }
 
+        private sealed class ListItemCustomParam : SqlMapper.ICustomQueryParameter
+        {
+            private readonly int value;
+            public ListItemCustomParam(int value) => this.value = value;
+
+            public IDbCommand? Command { get; private set; }
+            public string? Name { get; private set; }
+
+            public void AddParameter(IDbCommand command, string name)
+            {
+                Command = command;
+                Name = name;
+                var p = command.CreateParameter();
+                p.ParameterName = name;
+                p.DbType = DbType.Int32;
+                p.Value = value;
+                command.Parameters.Add(p);
+            }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void TestCustomParameterListExpansion(bool dynamicParameters)
+        {
+            var ids = new List<ListItemCustomParam> { new ListItemCustomParam(1), new ListItemCustomParam(3) };
+            object args;
+            if (dynamicParameters)
+            {
+                var p = new DynamicParameters();
+                p.Add("ids", ids);
+                args = p;
+            }
+            else
+            {
+                args = new { ids };
+            }
+
+            var rows = connection.Query<int>("select x from (values (1),(2),(3)) t(x) where x in @ids order by x", args).AsList();
+
+            Assert.Equal(new[] { 1, 3 }, rows);
+            Assert.Equal("ids1", ids[0].Name);
+            Assert.Equal("ids2", ids[1].Name);
+        }
+
+        [Fact]
+        public void TestCustomParameterListExpansionIsNotPadded()
+        {
+            bool oldVal = SqlMapper.Settings.PadListExpansions;
+            try
+            {
+                SqlMapper.Settings.PadListExpansions = true;
+                var ids = Enumerable.Range(1, 7).Select(i => new ListItemCustomParam(i)).ToArray();
+
+                var count = connection.ExecuteScalar<int>("select count(1) from (values (1),(2),(3),(4),(5),(6),(7),(8)) t(x) where x in @ids", new { ids });
+
+                Assert.Equal(7, count);
+                var command = ids[0].Command;
+                Assert.NotNull(command);
+                // Dapper clears the parameters after execution, so check the expanded SQL; 7 values would otherwise pad to 10
+                Assert.Contains("@ids7", command!.CommandText);
+                Assert.DoesNotContain("@ids8", command.CommandText);
+            }
+            finally
+            {
+                SqlMapper.Settings.PadListExpansions = oldVal;
+            }
+        }
+
+        [Fact]
+        public void TestDbStringListExpansion()
+        {
+            var ids = new[]
+            {
+                new DbString { Value = "foo", IsAnsi = true, Length = 3 },
+                new DbString { Value = "baz", Length = 10 }
+            };
+
+            var rows = connection.Query<string>("select x from (values ('foo'),('bar'),('baz')) t(x) where x in @ids order by x", new { ids }).AsList();
+
+            Assert.Equal(new[] { "baz", "foo" }, rows);
+        }
+
         [Fact]
         public void TestDynamicParamNullSupport()
         {
