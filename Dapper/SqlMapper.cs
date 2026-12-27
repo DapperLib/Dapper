@@ -2203,7 +2203,8 @@ namespace Dapper
             // initially we tried TVP, however it performs quite poorly.
             // keep in mind SQL support up to 2000 params easily in sp_executesql, needing more is rare
 
-            if (FeatureSupport.Get(command.Connection).Arrays)
+            bool isDbString = value is IEnumerable<DbString>;
+            if (FeatureSupport.Get(command.Connection).Arrays && !isDbString)
             {
                 var arrayParm = command.CreateParameter();
                 arrayParm.Value = SanitizeParameterValue(value);
@@ -2216,7 +2217,6 @@ namespace Dapper
                 var list = value as IEnumerable;
                 var count = 0;
                 bool isString = value is IEnumerable<string>;
-                bool isDbString = value is IEnumerable<DbString>;
                 DbType? dbType = null;
 
                 int splitAt = SqlMapper.Settings.InListStringSplitCount;

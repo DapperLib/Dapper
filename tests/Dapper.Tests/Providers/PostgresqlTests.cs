@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
 using System.Linq;
+using System.Threading.Tasks;
 using Xunit;
 
 namespace Dapper.Tests
@@ -21,6 +22,79 @@ namespace Dapper.Tests
     }
     public class PostgresqlTests : TestBase<PostgresProvider>
     {
+        public static IEnumerable<object[]> DbStringListCases()
+        {
+            foreach (int shape in new[] { 0, 1, 2 })
+            foreach (bool dynamicParameters in new[] { false, true })
+            foreach (bool async in new[] { false, true })
+                yield return new object[] { shape, dynamicParameters, async };
+        }
+
+        [TheoryPostgresql]
+        [MemberData(nameof(DbStringListCases))]
+        public async Task Issue1193_DbStringListsExpandForArrayProviders(int shape, bool dynamicParameters, bool async)
+        {
+            using var conn = GetOpenNpgsqlConnection();
+            var values = new[]
+            {
+                new DbString { Value = "foo", IsAnsi = true, IsFixedLength = true, Length = 3 },
+                new DbString { Value = "bar", Length = 9 }
+            };
+            IEnumerable<DbString> ids = shape switch
+            {
+                1 => values.ToList(),
+                2 => values.Select(value => value),
+                _ => values
+            };
+            object parameters;
+            if (dynamicParameters)
+            {
+                var bag = new DynamicParameters();
+                bag.Add("ids", ids);
+                parameters = bag;
+            }
+            else parameters = new { ids };
+            const string sql = "select count(*) from (values ('foo'),('bar'),('baz')) t(id) where id in @ids";
+            long count = async ? await conn.QuerySingleAsync<long>(sql, parameters) : conn.QuerySingle<long>(sql, parameters);
+            Assert.Equal(2L, count);
+        }
+
+        [TheoryPostgresql]
+        [InlineData(false, false)]
+        [InlineData(false, true)]
+        [InlineData(true, false)]
+        [InlineData(true, true)]
+        public async Task Issue1193_EmptyAndNullDbStringValues(bool empty, bool async)
+        {
+            using var conn = GetOpenNpgsqlConnection();
+            var ids = empty ? Array.Empty<DbString>() : new[]
+            {
+                new DbString { Value = "foo", IsAnsi = true },
+                new DbString { Value = null }
+            };
+            const string sql = "select count(*) from (values ('foo'),('bar')) t(id) where id in @ids";
+            long count = async ? await conn.QuerySingleAsync<long>(sql, new { ids })
+                : conn.QuerySingle<long>(sql, new { ids });
+            Assert.Equal(empty ? 0L : 1L, count);
+        }
+
+        [TheoryPostgresql]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Issue1193_NativeArraysStillUseAny(bool async)
+        {
+            using var conn = GetOpenNpgsqlConnection();
+            var parameters = new { strings = new[] { "foo", "bar" }, numbers = new List<int> { 1, 2 } };
+            const string sql = "select count(*) from (values ('foo',1),('bar',2),('baz',3)) t(name,id) where name = ANY(@strings) and id = ANY(@numbers)";
+            long count = async ? await conn.QuerySingleAsync<long>(sql, parameters) : conn.QuerySingle<long>(sql, parameters);
+            Assert.Equal(2L, count);
+        }
+
+        public class TheoryPostgresqlAttribute : TheoryAttribute
+        {
+            public TheoryPostgresqlAttribute() => Skip = new FactPostgresqlAttribute().Skip;
+        }
+
         private Npgsql.NpgsqlConnection GetOpenNpgsqlConnection() => (Npgsql.NpgsqlConnection)Provider.GetOpenConnection();
 
         private class Cat
