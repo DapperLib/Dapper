@@ -57,8 +57,6 @@ namespace Dapper.Tests
         [InlineData(true, true, 3)]
         public async Task Execute_MixedParameterTypes_Issue1708(bool useAsync, bool pipelined, int pattern)
         {
-            if (pipelined)
-                Skip.If<Microsoft.Data.SqlClient.SqlClientFactory>(Provider.Factory, "Pipelined Microsoft.Data.SqlClient execution is tracked in #2028.");
             using var conn = Provider.GetOpenConnection(pipelined);
             conn.Execute("create table #Issue1708 (Id int not null)");
             int count = pipelined ? 105 : 3;
