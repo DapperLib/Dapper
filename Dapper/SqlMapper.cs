@@ -1885,7 +1885,7 @@ namespace Dapper
 
         private static CacheInfo GetCacheInfo(Identity identity, object? exampleParameters, bool addToCache)
         {
-            if (!TryGetQueryCache(identity, out CacheInfo? info))
+            if (!addToCache || !TryGetQueryCache(identity, out CacheInfo? info))
             {
                 if (GetMultiExec(exampleParameters) is not null)
                 {
@@ -1898,15 +1898,17 @@ namespace Dapper
                     if (exampleParameters is IDynamicParameters
                         || (exampleParameters is null && typeof(IDynamicParameters).IsAssignableFrom(identity.ParametersType)))
                     {
-                        reader = (cmd, obj) => ((IDynamicParameters)obj!).AddParameters(cmd, identity);
+                        var parametersIdentity = addToCache ? identity : identity.WithoutCaching();
+                        reader = (cmd, obj) => ((IDynamicParameters)obj!).AddParameters(cmd, parametersIdentity);
                     }
                     else if (exampleParameters is IEnumerable<KeyValuePair<string, object>>
                         || (exampleParameters is null && typeof(IEnumerable<KeyValuePair<string, object>>).IsAssignableFrom(identity.ParametersType)))
                     {
+                        var parametersIdentity = addToCache ? identity : identity.WithoutCaching();
                         reader = (cmd, obj) =>
                         {
                             IDynamicParameters mapped = new DynamicParameters(obj!);
-                            mapped.AddParameters(cmd, identity);
+                            mapped.AddParameters(cmd, parametersIdentity);
                         };
                     }
                     else
