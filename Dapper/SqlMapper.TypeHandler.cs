@@ -16,7 +16,7 @@ namespace Dapper
             /// </summary>
             /// <param name="parameter">The parameter to configure</param>
             /// <param name="value">Parameter value</param>
-            public abstract void SetValue(IDbDataParameter parameter, T value);
+            public abstract void SetValue(IDbDataParameter parameter, T? value);
 
             /// <summary>
             /// Assign the parameter value when the parameter is null
@@ -33,7 +33,7 @@ namespace Dapper
             /// </summary>
             /// <param name="value">The value from the database</param>
             /// <returns>The typed value</returns>
-            public abstract T Parse(object value);
+            public abstract T? Parse(object value);
 
             void ITypeHandler.SetValue(IDbDataParameter parameter, object value)
             {
@@ -43,11 +43,11 @@ namespace Dapper
                 }
                 else
                 {
-                    SetValue(parameter, (T)value);
+                    SetValue(parameter, (T?)value);
                 }
             }
 
-            object ITypeHandler.Parse(Type destinationType, object value)
+            object? ITypeHandler.Parse(Type destinationType, object value)
             {
                 return Parse(value);
             }
@@ -66,7 +66,7 @@ namespace Dapper
             protected abstract T Parse(string xml);
 
             /// <summary>
-            /// Format an instace into a string (the instance will never be null)
+            /// Format an instance into a string (the instance will never be null)
             /// </summary>
             /// <param name="xml">The string to format.</param>
             protected abstract string Format(T xml);
@@ -76,9 +76,9 @@ namespace Dapper
             /// </summary>
             /// <param name="parameter">The parameter to configure</param>
             /// <param name="value">Parameter value</param>
-            public override void SetValue(IDbDataParameter parameter, T value)
+            public override void SetValue(IDbDataParameter parameter, T? value)
             {
-                parameter.Value = value == null ? (object)DBNull.Value : Format(value);
+                parameter.Value = value is null ? (object)DBNull.Value : Format(value);
             }
 
             /// <summary>
@@ -88,7 +88,7 @@ namespace Dapper
             /// <returns>The typed value</returns>
             public override T Parse(object value)
             {
-                if (value == null || value is DBNull) return default(T);
+                if (value is null || value is DBNull) return default!;
                 return Parse((string)value);
             }
         }
