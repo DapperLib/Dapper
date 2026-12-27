@@ -433,22 +433,26 @@ namespace Dapper
                 if (wasClosed) await cnn.TryOpenAsync(cancel).ConfigureAwait(false);
                 reader = await ExecuteReaderWithFlagsFallbackAsync(cmd, wasClosed, CommandBehavior.SequentialAccess | CommandBehavior.SingleResult, cancel).ConfigureAwait(false);
 
-                var tuple = info.Deserializer;
+                var deserializer = info.Deserializer;
                 int hash = GetColumnHash(reader);
-                if (tuple.Func is null || tuple.Hash != hash)
+                if (deserializer is null || deserializer.Hash != hash)
                 {
                     if (reader.FieldCount == 0)
+                    {
+                        reader.Dispose();
+                        reader = null;
+                        command.OnCompleted();
                         return Enumerable.Empty<T>();
-                    tuple = info.Deserializer = new DeserializerState(hash, GetDeserializer(effectiveType, reader, 0, -1, false));
+                    }
+                    deserializer = info.Deserializer = new DeserializerState(hash, GetDeserializer(effectiveType, reader, 0, -1, false));
                     if (command.AddToCache) SetQueryCache(identity, info);
                 }
 
-                var func = tuple.Func;
+                var func = deserializer.Func;
 
                 if (command.Buffered)
                 {
                     var buffer = new List<T>();
-                    var convertToType = Nullable.GetUnderlyingType(effectiveType) ?? effectiveType;
                     while (await reader.ReadAsync(cancel).ConfigureAwait(false))
                     {
                         object val = func(reader);
@@ -462,7 +466,7 @@ namespace Dapper
                 {
                     // can't use ReadAsync / cancellation; but this will have to do
                     wasClosed = false; // don't close if handing back an open reader; rely on the command-behavior
-                    var deferred = ExecuteReaderSync<T>(reader, func, command.Parameters);
+                    var deferred = ExecuteReaderSync<T>(reader, effectiveType, func, command.Parameters);
                     reader = null; // to prevent it being disposed before the caller gets to see it
                     return deferred;
                 }
@@ -568,6 +572,7 @@ namespace Dapper
 
                 CacheInfo? info = null;
                 string? masterSql = null;
+                Type? paramType = null;
                 if ((command.Flags & CommandFlags.Pipelined) != 0)
                 {
                     const int MAX_PENDING = 100;
@@ -582,8 +587,6 @@ namespace Dapper
                                 isFirst = false;
                                 cmd = command.TrySetupAsyncCommand(cnn, null);
                                 masterSql = cmd.CommandText;
-                                var identity = new Identity(command.CommandText, cmd.CommandType, cnn, null, obj.GetType());
-                                info = GetCacheInfo(identity, obj, command.AddToCache);
                             }
                             else if (pending.Count >= MAX_PENDING)
                             {
@@ -597,6 +600,13 @@ namespace Dapper
                             {
                                 cmd = command.TrySetupAsyncCommand(cnn, null);
                             }
+                            var type = obj.GetType();
+                            if (type != paramType)
+                            {
+                                paramType = type;
+                                var identity = new Identity(command.CommandText, cmd.CommandType, cnn, null, type);
+                                info = GetCacheInfo(identity, obj, command.AddToCache);
+                            }
                             info!.ParamReader!(cmd, obj);
 
                             var task = cmd.ExecuteNonQueryAsync(command.CancellationToken);
@@ -606,8 +616,7 @@ namespace Dapper
                         while (pending.Count != 0)
                         {
                             var pair = pending.Dequeue();
-                            using (pair.Command) { /* dispose commands */ }
-                            total += await pair.Task.ConfigureAwait(false);
+                            using (pair.Command) { total += await pair.Task.ConfigureAwait(false); }
                         }
                     }
                     finally
@@ -629,13 +638,18 @@ namespace Dapper
                         {
                             masterSql = cmd.CommandText;
                             isFirst = false;
-                            var identity = new Identity(command.CommandText, cmd.CommandType, cnn, null, obj.GetType());
-                            info = GetCacheInfo(identity, obj, command.AddToCache);
                         }
                         else
                         {
                             cmd.CommandText = masterSql; // because we do magic replaces on "in" etc
                             cmd.Parameters.Clear(); // current code is Add-tastic
+                        }
+                        var type = obj.GetType();
+                        if (type != paramType)
+                        {
+                            paramType = type;
+                            var identity = new Identity(command.CommandText, cmd.CommandType, cnn, null, type);
+                            info = GetCacheInfo(identity, obj, command.AddToCache);
                         }
                         info!.ParamReader!(cmd, obj);
                         total += await cmd.ExecuteNonQueryAsync(command.CancellationToken).ConfigureAwait(false);
@@ -934,17 +948,26 @@ namespace Dapper
             var identity = new Identity<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh>(command.CommandText, command.CommandTypeDirect, cnn, typeof(TFirst), param?.GetType());
             var info = GetCacheInfo(identity, param, command.AddToCache);
             bool wasClosed = cnn.State == ConnectionState.Closed;
+            using var cmd = command.TrySetupAsyncCommand(cnn, info.ParamReader);
+            DbDataReader? reader = null;
             try
             {
                 if (wasClosed) await cnn.TryOpenAsync(command.CancellationToken).ConfigureAwait(false);
-                using var cmd = command.TrySetupAsyncCommand(cnn, info.ParamReader);
-                using var reader = await ExecuteReaderWithFlagsFallbackAsync(cmd, wasClosed, CommandBehavior.SequentialAccess | CommandBehavior.SingleResult, command.CancellationToken).ConfigureAwait(false);
-                if (!command.Buffered) wasClosed = false; // handing back open reader; rely on command-behavior
-                var results = MultiMapImpl<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh, TReturn>(null, CommandDefinition.ForCallback(command.Parameters, command.Flags), map, splitOn, reader, identity, true);
-                return command.Buffered ? results.ToList() : results;
+                reader = await ExecuteReaderWithFlagsFallbackAsync(cmd, wasClosed, CommandBehavior.SequentialAccess | CommandBehavior.SingleResult, command.CancellationToken).ConfigureAwait(false);
+                if (command.Buffered)
+                {
+                    return await ReadMultiMapBufferedAsync(reader, command, splitOn, identity, info,
+                        (deserializer, others) => GenerateMapper<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh, TReturn>(deserializer, others, map)).ConfigureAwait(false);
+                }
+                var results = MultiMapImpl<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh, TReturn>(null, CommandDefinition.ForCallback(command.Parameters, command.Flags), map, splitOn, reader, identity, true, info);
+                wasClosed = false; // handing back open reader; rely on command-behavior
+                var deferred = ExecuteReaderSync(reader, results);
+                reader = null; // to prevent it being disposed before the caller gets to see it
+                return deferred;
             }
             finally
             {
+                using (reader) { /* dispose if non-null */ }
                 if (wasClosed) cnn.Close();
             }
         }
@@ -966,11 +989,24 @@ namespace Dapper
         /// <param name="commandType">Is it a stored proc or a batch?</param>
         /// <returns>An enumerable of <typeparamref name="TReturn"/>.</returns>
         [System.Diagnostics.CodeAnalysis.SuppressMessage("ApiDesign", "RS0026:Do not add multiple public overloads with optional parameters", Justification = "Grandfathered")]
-        public static Task<IEnumerable<TReturn>> QueryAsync<TReturn>(this IDbConnection cnn, string sql, Type[] types, Func<object[], TReturn> map, object? param = null, IDbTransaction? transaction = null, bool buffered = true, string splitOn = "Id", int? commandTimeout = null, CommandType? commandType = null)
-        {
-            var command = new CommandDefinition(sql, param, transaction, commandTimeout, commandType, buffered ? CommandFlags.Buffered : CommandFlags.None, default);
-            return MultiMapAsync(cnn, command, types, map, splitOn);
-        }
+        public static Task<IEnumerable<TReturn>> QueryAsync<TReturn>(this IDbConnection cnn, string sql, Type[] types, Func<object[], TReturn> map, object? param = null, IDbTransaction? transaction = null, bool buffered = true, string splitOn = "Id", int? commandTimeout = null, CommandType? commandType = null) =>
+            MultiMapAsync(cnn,
+                new CommandDefinition(sql, param, transaction, commandTimeout, commandType, buffered ? CommandFlags.Buffered : CommandFlags.None, default), types, map, splitOn);
+
+        /// <summary>
+        /// Perform an asynchronous multi-mapping query with an arbitrary number of input types.
+        /// This returns a single type, combined from the raw types via <paramref name="map"/>.
+        /// </summary>
+        /// <typeparam name="TReturn">The combined type to return.</typeparam>
+        /// <param name="cnn">The connection to query on.</param>
+        /// <param name="types">Array of types in the recordset.</param>
+        /// <param name="splitOn">The field we should split and read the second object from (default: "Id").</param>
+        /// <param name="command">The command to execute.</param>
+        /// <param name="map">The function to map row types to the return type.</param>
+        /// <returns>An enumerable of <typeparamref name="TReturn"/>.</returns>
+        [System.Diagnostics.CodeAnalysis.SuppressMessage("ApiDesign", "RS0026:Do not add multiple public overloads with optional parameters", Justification = "Grandfathered")]
+        public static Task<IEnumerable<TReturn>> QueryAsync<TReturn>(this IDbConnection cnn, CommandDefinition command, Type[] types, Func<object[], TReturn> map, string splitOn = "Id") =>
+            MultiMapAsync(cnn, command, types, map, splitOn);
 
         private static async Task<IEnumerable<TReturn>> MultiMapAsync<TReturn>(this IDbConnection cnn, CommandDefinition command, Type[] types, Func<object[], TReturn> map, string splitOn)
         {
@@ -983,30 +1019,79 @@ namespace Dapper
             var identity = new IdentityWithTypes(command.CommandText, command.CommandTypeDirect, cnn, types[0], param?.GetType(), types);
             var info = GetCacheInfo(identity, param, command.AddToCache);
             bool wasClosed = cnn.State == ConnectionState.Closed;
+            using var cmd = command.TrySetupAsyncCommand(cnn, info.ParamReader);
+            DbDataReader? reader = null;
             try
             {
                 if (wasClosed) await cnn.TryOpenAsync(command.CancellationToken).ConfigureAwait(false);
-                using var cmd = command.TrySetupAsyncCommand(cnn, info.ParamReader);
-                using var reader = await ExecuteReaderWithFlagsFallbackAsync(cmd, wasClosed, CommandBehavior.SequentialAccess | CommandBehavior.SingleResult, command.CancellationToken).ConfigureAwait(false);
-                var results = MultiMapImpl(null, default, types, map, splitOn, reader, identity, true);
-                return command.Buffered ? results.ToList() : results;
+                reader = await ExecuteReaderWithFlagsFallbackAsync(cmd, wasClosed, CommandBehavior.SequentialAccess | CommandBehavior.SingleResult, command.CancellationToken).ConfigureAwait(false);
+                if (command.Buffered)
+                {
+                    return await ReadMultiMapBufferedAsync(reader, command, splitOn, identity, info,
+                        (deserializer, others) => GenerateMapper(types.Length, deserializer, others, map)).ConfigureAwait(false);
+                }
+                var results = MultiMapImpl(null, CommandDefinition.ForCallback(command.Parameters, command.Flags), types, map, splitOn, reader, identity, true, info);
+                wasClosed = false; // handing back open reader; rely on command-behavior
+                var deferred = ExecuteReaderSync(reader, results);
+                reader = null; // to prevent it being disposed before the caller gets to see it
+                return deferred;
             }
             finally
             {
+                using (reader) { /* dispose if non-null */ }
                 if (wasClosed) cnn.Close();
             }
         }
 
-        private static IEnumerable<T> ExecuteReaderSync<T>(DbDataReader reader, Func<DbDataReader, object> func, object? parameters)
+        private static async Task<List<TReturn>> ReadMultiMapBufferedAsync<TReturn>(DbDataReader reader, CommandDefinition command, string splitOn, Identity identity, CacheInfo info,
+            Func<Func<DbDataReader, object>, Func<DbDataReader, object>[], Func<DbDataReader, TReturn>> createMapper)
+        {
+            var cancel = command.CancellationToken;
+            var deserializer = info.Deserializer;
+            int hash = GetColumnHash(reader);
+            if (deserializer?.OtherDeserializers is null || hash != deserializer.Hash)
+            {
+                var deserializers = GenerateDeserializers(identity, splitOn, reader);
+                deserializer = info.Deserializer = new DeserializerState(hash, deserializers[0], deserializers.Skip(1).ToArray());
+                if (command.AddToCache) SetQueryCache(identity, info);
+            }
+
+            var mapIt = createMapper(deserializer.Func, deserializer.OtherDeserializers!);
+            var buffer = new List<TReturn>();
+            while (await reader.ReadAsync(cancel).ConfigureAwait(false))
+            {
+                buffer.Add(mapIt(reader));
+            }
+            while (await reader.NextResultAsync(cancel).ConfigureAwait(false)) { }
+            CommandDefinition.ForCallback(command.Parameters, command.Flags).OnCompleted();
+            return buffer;
+        }
+
+        private static IEnumerable<T> ExecuteReaderSync<T>(DbDataReader reader, Type effectiveType, Func<DbDataReader, object> func, object? parameters)
         {
             using (reader)
             {
                 while (reader.Read())
                 {
-                    yield return (T)func(reader);
+                    yield return GetValue<T>(reader, effectiveType, func(reader));
                 }
                 while (reader.NextResult()) { /* ignore subsequent result sets */ }
                 (parameters as IParameterCallbacks)?.OnCompleted();
+            }
+        }
+
+        // wraps an already-materialized (but not yet enumerated) multi-map sequence so that the reader
+        // it depends on stays open until the caller actually finishes enumerating it; needed because the
+        // multi-map sequence is produced by a lazy (yield-based) iterator that doesn't run until enumerated,
+        // which happens *after* this async method has already returned control to the caller.
+        private static IEnumerable<TReturn> ExecuteReaderSync<TReturn>(DbDataReader reader, IEnumerable<TReturn> results)
+        {
+            using (reader)
+            {
+                foreach (var item in results)
+                {
+                    yield return item;
+                }
             }
         }
 
@@ -1042,7 +1127,7 @@ namespace Dapper
                 cmd = command.TrySetupAsyncCommand(cnn, info.ParamReader);
                 reader = await ExecuteReaderWithFlagsFallbackAsync(cmd, wasClosed, CommandBehavior.SequentialAccess, command.CancellationToken).ConfigureAwait(false);
 
-                var result = new GridReader(cmd, reader, identity, command.Parameters as DynamicParameters, command.AddToCache, command.CancellationToken);
+                var result = new GridReader(cmd, reader, identity, command.Parameters as IParameterCallbacks, command.AddToCache, command.CancellationToken);
                 wasClosed = false; // *if* the connection was closed and we got this far, then we now have a reader
                 // with the CloseConnection flag, so the reader will deal with the connection; we
                 // still need something in the "finally" to ensure that broken SQL still results
@@ -1306,27 +1391,44 @@ namespace Dapper
                     if (wasClosed) await cnn.TryOpenAsync(cancel).ConfigureAwait(false);
                     reader = await ExecuteReaderWithFlagsFallbackAsync(cmd, wasClosed, CommandBehavior.SequentialAccess | CommandBehavior.SingleResult, cancel).ConfigureAwait(false);
 
-                    var tuple = info.Deserializer;
+                    var deserializer = info.Deserializer;
                     int hash = GetColumnHash(reader);
-                    if (tuple.Func is null || tuple.Hash != hash)
+                    if (deserializer is null || deserializer.Hash != hash)
                     {
                         if (reader.FieldCount == 0)
                         {
+                            // no result set; close the reader cleanly - no
+                            // need for "Cancel" etc
+#if NET5_0_OR_GREATER
+                            await reader.DisposeAsync();
+#else
+                            reader.Dispose();
+#endif
+                            reader = null;
+                            command.OnCompleted();
                             yield break;
                         }
-                        tuple = info.Deserializer = new DeserializerState(hash, GetDeserializer(effectiveType, reader, 0, -1, false));
+                        deserializer = info.Deserializer = new DeserializerState(hash, GetDeserializer(effectiveType, reader, 0, -1, false));
                         if (command.AddToCache) SetQueryCache(identity, info);
                     }
 
-                    var func = tuple.Func;
+                    var func = deserializer.Func;
 
-                    var convertToType = Nullable.GetUnderlyingType(effectiveType) ?? effectiveType;
                     while (await reader.ReadAsync(cancel).ConfigureAwait(false))
                     {
                         object val = func(reader);
                         yield return GetValue<T>(reader, effectiveType, val);
                     }
                     while (await reader.NextResultAsync(cancel).ConfigureAwait(false)) { /* ignore subsequent result sets */ }
+                    // happy path; close the reader cleanly - no
+                    // need for "Cancel" etc
+#if NET5_0_OR_GREATER
+                    await reader.DisposeAsync();
+#else
+                    reader.Dispose();
+#endif
+                    reader = null;
+
                     command.OnCompleted();
                 }
                 finally

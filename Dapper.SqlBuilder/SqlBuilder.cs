@@ -10,7 +10,7 @@ namespace Dapper
         private readonly Dictionary<string, Clauses> _data = new Dictionary<string, Clauses>();
         private int _seq;
 
-        private class Clause
+        private sealed class Clause
         {
             public Clause(string sql, object? parameters, bool isInclusive)
             {
@@ -23,7 +23,7 @@ namespace Dapper
             public bool IsInclusive { get; }
         }
 
-        private class Clauses : List<Clause>
+        private sealed class Clauses : List<Clause>
         {
             private readonly string _joiner, _prefix, _postfix;
 
@@ -36,11 +36,9 @@ namespace Dapper
 
             public string ResolveClauses(DynamicParameters p)
             {
-                foreach (var item in this)
-                {
-                    p.AddDynamicParams(item.Parameters);
-                }
-                return this.Any(a => a.IsInclusive)
+                ForEach(item => p.AddDynamicParams(item.Parameters));
+
+                return Exists(a => a.IsInclusive)
                     ? _prefix +
                       string.Join(_joiner,
                           this.Where(a => !a.IsInclusive)
@@ -48,10 +46,10 @@ namespace Dapper
                               .Union(new[]
                               {
                                   " ( " +
-                                  string.Join(" OR ", this.Where(a => a.IsInclusive).Select(c => c.Sql).ToArray()) +
+                                  string.Join(" OR ", this.Where(a => a.IsInclusive).Select(c => c.Sql)) +
                                   " ) "
-                              }).ToArray()) + _postfix
-                    : _prefix + string.Join(_joiner, this.Select(c => c.Sql).ToArray()) + _postfix;
+                              })) + _postfix
+                    : _prefix + string.Join(_joiner, this.Select(c => c.Sql)) + _postfix;
             }
         }
 
@@ -109,7 +107,7 @@ namespace Dapper
         public Template AddTemplate(string sql, dynamic? parameters = null) =>
             new Template(this, sql, (object?)parameters);
 
-        protected SqlBuilder AddClause(string name, string sql, object? parameters, string joiner, string prefix = "", string postfix = "", bool isInclusive = false)
+        protected virtual SqlBuilder AddClause(string name, string sql, object? parameters, string joiner, string prefix = "", string postfix = "", bool isInclusive = false)
         {
             if (!_data.TryGetValue(name, out var clauses))
             {
@@ -137,7 +135,7 @@ namespace Dapper
             AddClause("where", sql, (object?)parameters, " AND ", "WHERE ", "\n", false);
 
         public SqlBuilder OrWhere(string sql, dynamic? parameters = null) =>
-            AddClause("where", sql, (object?)parameters, " OR ", "WHERE ", "\n", true);
+            AddClause("where", sql, (object?)parameters, " AND ", "WHERE ", "\n", true);
 
         public SqlBuilder OrderBy(string sql, dynamic? parameters = null) =>
             AddClause("orderby", sql, (object?)parameters, " , ", "ORDER BY ", "\n", false);

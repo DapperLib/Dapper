@@ -16,17 +16,6 @@ namespace Dapper
             return new CommandDefinition(parameters is DynamicParameters ? parameters : null, flags);
         }
 
-        /// <summary>
-        /// Register a global callback to configure commands after Dapper has performed its own setup.
-        /// Useful for setting provider-specific properties like SqlCommand.RetryLogicProvider.
-        /// Pass null to remove any previously registered callback.
-        /// </summary>
-        /// <param name="setup">The callback to invoke after command setup, or null to clear.</param>
-        public static void SetCommandSetup(Action<IDbCommand>? setup)
-        {
-            commandSetup = setup;
-        }
-
         internal void OnCompleted()
         {
             (Parameters as SqlMapper.IParameterCallbacks)?.OnCompleted();
@@ -132,28 +121,34 @@ namespace Dapper
         internal IDbCommand SetupCommand(IDbConnection cnn, Action<IDbCommand, object?>? paramReader)
         {
             var cmd = cnn.CreateCommand();
-            var init = GetInit(cmd.GetType());
-            init?.Invoke(cmd);
-            if (Transaction is not null)
-                cmd.Transaction = Transaction;
-            cmd.CommandText = CommandText;
-            if (CommandTimeout.HasValue)
+            try
             {
-                cmd.CommandTimeout = CommandTimeout.Value;
+                var init = GetInit(cmd.GetType());
+                init?.Invoke(cmd);
+                if (Transaction is not null)
+                    cmd.Transaction = Transaction;
+                cmd.CommandText = CommandText;
+                if (CommandTimeout.HasValue)
+                {
+                    cmd.CommandTimeout = CommandTimeout.Value;
+                }
+                else if (SqlMapper.Settings.CommandTimeout.HasValue)
+                {
+                    cmd.CommandTimeout = SqlMapper.Settings.CommandTimeout.Value;
+                }
+                cmd.CommandType = CommandTypeDirect;
+                paramReader?.Invoke(cmd, Parameters);
+                return cmd;
             }
-            else if (SqlMapper.Settings.CommandTimeout.HasValue)
+            catch
             {
-                cmd.CommandTimeout = SqlMapper.Settings.CommandTimeout.Value;
+                try { cmd.Dispose(); }
+                catch { /* preserve the setup exception */ }
+                throw;
             }
-            cmd.CommandType = CommandTypeDirect;
-            paramReader?.Invoke(cmd, Parameters);
-            commandSetup?.Invoke(cmd);
-            return cmd;
         }
 
         private static SqlMapper.Link<Type, Action<IDbCommand>>? commandInitCache;
-
-        private static Action<IDbCommand>? commandSetup;
 
         internal static void ResetCommandInitCache()
             => SqlMapper.Link<Type, Action<IDbCommand>>.Clear(ref commandInitCache);
