@@ -19,8 +19,18 @@ namespace Dapper
         private readonly Dictionary<string, ParamInfo> parameters = new Dictionary<string, ParamInfo>();
         private List<object>? templates;
 
-        object? SqlMapper.IParameterLookup.this[string name] =>
-            parameters.TryGetValue(name, out ParamInfo? param) ? param.Value : null;
+        object? SqlMapper.IParameterLookup.this[string name]
+        {
+            get
+            {
+                if (parameters.TryGetValue(name, out ParamInfo? param)) return param.Value;
+                foreach (var pair in parameters)
+                {
+                    if (string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase)) return pair.Value.Value;
+                }
+                return null;
+            }
+        }
 
         /// <summary>
         /// construct a dynamic parameter bag
