@@ -237,10 +237,10 @@ namespace Dapper
                         });
                     }
                 }
-
-                // Now that the parameters are added to the command, let's place our output callbacks
-                outputCallbacks?.ForEach(generator => generator());
             }
+
+            // Now that the template parameters are added to the command, let's place our output callbacks
+            outputCallbacks?.ForEach(generator => generator());
 
             foreach (var param in parameters.Values)
             {
@@ -490,11 +490,18 @@ namespace Dapper
 
                 if (parameters.TryGetValue(dynamicParamName, out ParamInfo? parameter))
                 {
-                    parameter.ParameterDirection = parameter.AttachedParam.Direction = ParameterDirection.InputOutput;
-
-                    if (parameter.AttachedParam.Size == 0)
+                    parameter.ParameterDirection = ParameterDirection.InputOutput;
+                    if (parameter.AttachedParam is { } attached)
                     {
-                        parameter.Size = parameter.AttachedParam.Size = sizeToSet;
+                        attached.Direction = ParameterDirection.InputOutput;
+                        if (attached.Size == 0)
+                        {
+                            parameter.Size = attached.Size = sizeToSet;
+                        }
+                    }
+                    else
+                    {
+                        parameter.Size ??= sizeToSet;
                     }
                 }
                 else

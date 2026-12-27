@@ -1211,6 +1211,51 @@ SET @AddressPersonId = @PersonId", p);
         }
 
         [Fact]
+        public void TestSupportForDynamicParametersOutputExpressions_NoTemplate()
+        {
+            // Output() used to be ignored unless the DynamicParameters had a template
+            var bob = new Person { Name = "bob", PersonId = 1, Address = new Address { PersonId = 2 } };
+
+            var p = new DynamicParameters();
+            p.Output(bob, b => b.PersonId);
+            p.Output(bob, b => b.Occupation);
+            p.Output(bob, b => b.Address!.Name);
+
+            connection.Execute(@"
+SET @Occupation = 'grillmaster'
+SET @PersonId = @PersonId + 1
+SET @AddressName = 'bobs burgers'", p);
+
+            Assert.Equal("grillmaster", bob.Occupation);
+            Assert.Equal(2, bob.PersonId);
+            Assert.Equal("bobs burgers", bob.Address.Name);
+
+            // and again, re-using the same parameters
+            connection.Execute("SET @Occupation = 'chef'", p);
+            Assert.Equal("chef", bob.Occupation);
+        }
+
+        [Fact]
+        public void TestSupportForDynamicParametersOutputExpressions_NoTemplate_ExplicitAdd()
+        {
+            // a parameter added explicitly (not via a template) can also be the Output() target
+            var bob = new Person { Name = "bob", PersonId = 1 };
+
+            var p = new DynamicParameters();
+            p.Add("PersonId", 41);
+            p.Output(bob, b => b.PersonId);
+            p.Output(bob, b => b.Occupation);
+
+            connection.Execute(@"
+SET @Occupation = 'grillmaster'
+SET @PersonId = @PersonId + 1", p);
+
+            Assert.Equal("grillmaster", bob.Occupation);
+            Assert.Equal(42, bob.PersonId);
+            Assert.Equal(42, p.Get<int>("PersonId"));
+        }
+
+        [Fact]
         public void TestSupportForDynamicParametersOutputExpressions_Scalar()
         {
             using (var connection = GetOpenConnection())
