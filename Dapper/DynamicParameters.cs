@@ -5,6 +5,7 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Threading;
 
 namespace Dapper
 {
@@ -14,13 +15,30 @@ namespace Dapper
     public partial class DynamicParameters : SqlMapper.IDynamicParameters, SqlMapper.IParameterLookup, SqlMapper.IParameterCallbacks
     {
         internal const DbType EnumerableMultiParameter = (DbType)(-1);
-        private static readonly Dictionary<SqlMapper.Identity, Action<IDbCommand, object>> paramReaderCache = new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>();
-        private static readonly Dictionary<SqlMapper.Identity, Action<IDbCommand, object>> paramReaderCacheWithUnused = new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>();
+        private static Dictionary<SqlMapper.Identity, Action<IDbCommand, object>> paramReaderCache = new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>();
+        private static Dictionary<SqlMapper.Identity, Action<IDbCommand, object>> paramReaderCacheWithUnused = new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>();
         private readonly Dictionary<string, ParamInfo> parameters = new Dictionary<string, ParamInfo>();
         private List<object>? templates;
 
-        object? SqlMapper.IParameterLookup.this[string name] =>
-            parameters.TryGetValue(name, out ParamInfo? param) ? param.Value : null;
+        internal static void PurgeQueryCache()
+        {
+            // In-flight binders may finish using the old cache without repopulating the new one.
+            Interlocked.Exchange(ref paramReaderCache, new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>());
+            Interlocked.Exchange(ref paramReaderCacheWithUnused, new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>());
+        }
+
+        object? SqlMapper.IParameterLookup.this[string name]
+        {
+            get
+            {
+                if (parameters.TryGetValue(name, out ParamInfo? param)) return param.Value;
+                foreach (var pair in parameters)
+                {
+                    if (string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase)) return pair.Value.Value;
+                }
+                return null;
+            }
+        }
 
         /// <summary>
         /// construct a dynamic parameter bag
@@ -188,7 +206,7 @@ namespace Dapper
             {
                 // The generated reader embeds the filtering decision; do not share it across settings.
                 bool removeUnused = RemoveUnused;
-                var cache = removeUnused ? paramReaderCache : paramReaderCacheWithUnused;
+                var cache = removeUnused ? Volatile.Read(ref paramReaderCache) : Volatile.Read(ref paramReaderCacheWithUnused);
                 foreach (var template in templates)
                 {
                     var newIdent = identity.ForDynamicParameters(template.GetType());
@@ -253,7 +271,7 @@ namespace Dapper
                 {
                     ((SqlMapper.ICustomQueryParameter)val!).AddParameter(command, name);
                 }
-                else if (dbType == EnumerableMultiParameter)
+                else if (dbType == EnumerableMultiParameter || (handler is null && val is IEnumerable<DbString>))
                 {
 #pragma warning disable 612, 618
                     SqlMapper.PackListParameters(command, name, val);

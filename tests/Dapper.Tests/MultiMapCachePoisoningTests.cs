@@ -145,8 +145,17 @@ namespace Dapper.Tests
             public int CreatedCommands, DisposedCommands;
             public Exception? InitializationError, CommandTextError, DisposalError, ExecutionError;
             public Action? OnExecute { get; set; }
+            public Func<CommandBehavior, DbDataReader>? CreateReader { get; set; }
             public string? LastCommandText { get; private set; }
             public int LastParameterCount { get; private set; }
+            public object?[] LastParameterValues { get; private set; } = Array.Empty<object?>();
+            public string[] LastParameterNames { get; private set; } = Array.Empty<string>();
+            internal void Executed(string commandText, DbParameter[] parameters)
+            {
+                LastParameterValues = parameters.Select(p => p.Value).ToArray();
+                LastParameterNames = parameters.Select(p => p.ParameterName).ToArray();
+                Executed(commandText, parameters.Length);
+            }
             internal void Executed(string commandText, int parameterCount)
             {
                 LastCommandText = commandText;
@@ -201,6 +210,7 @@ namespace Dapper.Tests
             public override int ExecuteNonQuery()
             {
                 if (_conn.ExecutionError is not null) throw _conn.ExecutionError;
+                _conn.Executed(CommandText, _params.Cast<DbParameter>().ToArray());
                 return 0;
             }
             protected override void Dispose(bool disposing)
@@ -219,7 +229,7 @@ namespace Dapper.Tests
             {
                 // capture what would hit the server (SQL + bound parameter count) + fire the hook
                 _conn.Executed(CommandText, _params.Count);
-                return new SchemaReader();
+                return _conn.CreateReader?.Invoke(behavior) ?? new SchemaReader();
             }
         }
 
