@@ -138,6 +138,7 @@ namespace Dapper
                 }
                 cmd.CommandType = CommandTypeDirect;
                 paramReader?.Invoke(cmd, Parameters);
+                SqlMapper.Settings.ConfigureCommand?.Invoke(cmd);
                 return cmd;
             }
             catch

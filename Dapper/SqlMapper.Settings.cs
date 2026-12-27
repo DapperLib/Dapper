@@ -65,10 +65,20 @@ namespace Dapper
             public static void SetDefaults()
             {
                 CommandTimeout = null;
+                ConfigureCommand = null;
                 ApplyNullValues = PadListExpansions = UseIncrementalPseudoPositionalParameterNames = PreferTypeHandlersForEnums = false;
                 AllowedCommandBehaviors = DefaultAllowedCommandBehaviors;
                 FetchSize = InListStringSplitCount = -1;
             }
+
+            /// <summary>
+            /// An optional callback that is invoked for every command, after Dapper has finished configuring it
+            /// (command text, type, timeout, transaction and parameters); useful for setting provider-specific
+            /// options such as <c>SqlCommand.RetryLogicProvider</c>.
+            /// </summary>
+            /// <remarks>This is not used by Dapper.AOT; there, use <c>[module: CommandFactory&lt;T&gt;]</c> with a factory
+            /// that overrides <c>GetCommand</c>.</remarks>
+            public static Action<IDbCommand>? ConfigureCommand { get; set; }
 
             /// <summary>
             /// Specifies the default Command Timeout for all Queries

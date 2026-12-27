@@ -5,6 +5,7 @@ using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CSharp.RuntimeBinder;
 using Xunit;
@@ -29,6 +30,32 @@ namespace Dapper.Tests
 #endif
     public abstract class MiscTests<TProvider> : TestBase<TProvider> where TProvider : DatabaseProvider
     {
+        [Fact]
+        public async Task ConfigureCommand_RunsAfterDapperSetup()
+        {
+            const string Marker = "/* ConfigureCommand_RunsAfterDapperSetup */";
+            int calls = 0, parameterCount = -1;
+            var old = SqlMapper.Settings.ConfigureCommand;
+            SqlMapper.Settings.ConfigureCommand = cmd =>
+            {
+                if (!cmd.CommandText.Contains(Marker)) return; // only touch this test's commands
+                Interlocked.Increment(ref calls);
+                parameterCount = cmd.Parameters.Count;
+                cmd.CommandText = "select @x + 1 " + Marker; // the callback can change the command
+            };
+            try
+            {
+                Assert.Equal(43, connection.QuerySingle<int>("select @x " + Marker, new { x = 42 }));
+                Assert.Equal(1, parameterCount); // parameters are already added
+                Assert.Equal(43, await connection.QuerySingleAsync<int>("select @x " + Marker, new { x = 42 }));
+                Assert.Equal(2, calls);
+            }
+            finally
+            {
+                SqlMapper.Settings.ConfigureCommand = old;
+            }
+        }
+
         [Fact]
         public void TestNullableGuidSupport()
         {
