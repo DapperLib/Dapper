@@ -1,4 +1,5 @@
 ﻿using FirebirdSql.Data.FirebirdClient;
+using System;
 using System.Data;
 using System.Data.Common;
 using System.Linq;
@@ -9,19 +10,44 @@ namespace Dapper.Tests.Providers
     /// <summary>
     /// If Docker Desktop is installed, run the following command to start a container suitable for the tests.
     /// <code>
-    /// docker run -d -p 3050:3050 --name Dapper.Tests.Firebird -e FIREBIRD_DATABASE=database -e ISC_PASSWORD=masterkey jacobalberty/firebird
+    /// docker run -d -p 3050:3050 --name Dapper.Tests.Firebird -e FIREBIRD_ROOT_PASSWORD=masterkey -e FIREBIRD_DATABASE=test.fdb firebirdsql/firebird
     /// </code>
     /// </summary>
     public class FirebirdProvider : DatabaseProvider
     {
         public override DbProviderFactory Factory => FirebirdClientFactory.Instance;
-        public override string GetConnectionString() => "initial catalog=localhost:database;user id=SYSDBA;password=masterkey";
+        public override string GetConnectionString() =>
+            GetConnectionString("FirebirdConnectionString", "DataSource=localhost;Database=/var/lib/firebird/data/test.fdb;User=SYSDBA;Password=masterkey");
     }
     public class FirebirdTests : TestBase<FirebirdProvider>
     {
         private FbConnection GetOpenFirebirdConnection() => (FbConnection)Provider.GetOpenConnection();
 
-        [Fact(Skip = "Bug in Firebird; a PR to fix it has been submitted")]
+        [AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
+        public class FactFirebirdAttribute : FactAttribute
+        {
+            public override string? Skip
+            {
+                get { return unavailable ?? base.Skip; }
+                set { base.Skip = value; }
+            }
+
+            private static readonly string? unavailable;
+
+            static FactFirebirdAttribute()
+            {
+                try
+                {
+                    using (DatabaseProvider<FirebirdProvider>.Instance.GetOpenConnection()) { /* just trying to see if it works */ }
+                }
+                catch (Exception ex)
+                {
+                    unavailable = $"Firebird is unavailable: {ex.Message}";
+                }
+            }
+        }
+
+        [FactFirebird]
         public void Issue178_Firebird()
         {
             using var connection = GetOpenFirebirdConnection();
