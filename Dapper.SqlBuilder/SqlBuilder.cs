@@ -46,10 +46,10 @@ namespace Dapper
                               .Union(new[]
                               {
                                   " ( " +
-                                  string.Join(" OR ", this.Where(a => a.IsInclusive).Select(c => c.Sql).ToArray()) +
+                                  string.Join(" OR ", this.Where(a => a.IsInclusive).Select(c => c.Sql)) +
                                   " ) "
-                              }).ToArray()) + _postfix
-                    : _prefix + string.Join(_joiner, this.Select(c => c.Sql).ToArray()) + _postfix;
+                              })) + _postfix
+                    : _prefix + string.Join(_joiner, this.Select(c => c.Sql)) + _postfix;
             }
         }
 
@@ -107,7 +107,7 @@ namespace Dapper
         public Template AddTemplate(string sql, dynamic? parameters = null) =>
             new Template(this, sql, (object?)parameters);
 
-        protected SqlBuilder AddClause(string name, string sql, object? parameters, string joiner, string prefix = "", string postfix = "", bool isInclusive = false)
+        protected virtual SqlBuilder AddClause(string name, string sql, object? parameters, string joiner, string prefix = "", string postfix = "", bool isInclusive = false)
         {
             if (!_data.TryGetValue(name, out var clauses))
             {
@@ -135,7 +135,7 @@ namespace Dapper
             AddClause("where", sql, (object?)parameters, " AND ", "WHERE ", "\n", false);
 
         public SqlBuilder OrWhere(string sql, dynamic? parameters = null) =>
-            AddClause("where", sql, (object?)parameters, " OR ", "WHERE ", "\n", true);
+            AddClause("where", sql, (object?)parameters, " AND ", "WHERE ", "\n", true);
 
         public SqlBuilder OrderBy(string sql, dynamic? parameters = null) =>
             AddClause("orderby", sql, (object?)parameters, " , ", "ORDER BY ", "\n", false);

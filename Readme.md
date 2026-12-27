@@ -62,7 +62,7 @@ T row = connection.QuerySingle<T>(sql [, args]);
 
 where `args` can be (among other things):
 
-- a simple POCO (including anonyomous types) for named parameters
+- a simple POCO (including anonymous types) for named parameters
 - a `Dictionary<string,object>`
 - a `DynamicParameters` instance
 
@@ -257,6 +257,8 @@ DynamicParameters also supports copying multiple parameters from existing object
 ```
     
 When an object that implements the `IDynamicParameters` interface passed into `Execute` or `Query` functions, parameter values will be extracted via this interface. Obviously, the most likely object class to use for this purpose would be the built-in `DynamicParameters` class.
+
+For guidance on keeping untrusted values out of your SQL text, see [Avoiding SQL injection](https://dapperlib.dev/sql-injection).
     
 List Support
 ------------

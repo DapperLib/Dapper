@@ -1,4 +1,4 @@
-﻿* text=auto
+* text=auto
 
 *.doc  diff=astextplain
 *.DOC	diff=astextplain

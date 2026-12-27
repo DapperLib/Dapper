@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Data;
+using System.Data.Common;
 using System.Linq;
 using System.Reflection;
 using Xunit;
@@ -17,6 +18,103 @@ namespace Dapper.Tests
 
     public abstract class TypeHandlerTests<TProvider> : TestBase<TProvider> where TProvider : DatabaseProvider
     {
+        [Theory]
+        [InlineData(null, false, false)]
+        [InlineData(null, true, false)]
+        [InlineData(DbType.String, false, false)]
+        [InlineData(DbType.String, true, false)]
+        [InlineData(DbType.AnsiString, false, false)]
+        [InlineData(DbType.AnsiString, true, false)]
+        [InlineData(DbType.String, false, true)]
+        [InlineData(DbType.String, true, true)]
+        public async System.Threading.Tasks.Task Issue275_ExplicitDbTypeStillUsesCustomHandler(DbType? dbType, bool async, bool overrideDbType)
+        {
+            var handler = new ExplicitDbTypeHandler { OverrideDbType = overrideDbType };
+            SqlMapper.AddTypeHandler(handler);
+            try
+            {
+                var parameters = new DynamicParameters();
+                parameters.Add("value", new ExplicitDbTypeValue { Text = "hello" }, dbType,
+                    ParameterDirection.InputOutput, size: 30, precision: 10, scale: 2);
+                const string sql = "set @value = @value + '!'";
+                if (async) await connection.ExecuteAsync(sql, parameters);
+                else connection.Execute(sql, parameters);
+
+                Assert.Equal("hello!", parameters.Get<string>("value"));
+                Assert.Equal(1, handler.Calls);
+                Assert.Equal(dbType ?? DbType.Object, handler.DbTypeBeforeSetValue);
+                Assert.Equal(ParameterDirection.InputOutput, handler.DirectionBeforeSetValue);
+                Assert.Equal(30, handler.SizeBeforeSetValue);
+                Assert.Equal((byte)10, handler.PrecisionBeforeSetValue);
+                Assert.Equal((byte)2, handler.ScaleBeforeSetValue);
+                Assert.Equal(overrideDbType ? DbType.AnsiString : dbType ?? DbType.String, handler.Parameter!.DbType);
+            }
+            finally
+            {
+                SqlMapper.AddTypeHandler(typeof(ExplicitDbTypeValue), null!);
+            }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async System.Threading.Tasks.Task Issue275_ExplicitDbTypePreservesOtherParameterPaths(bool async)
+        {
+            SqlMapper.AddTypeHandler(new IgnoredIntHandler());
+            try
+            {
+                var parameters = new DynamicParameters();
+                parameters.Add("native", 123, DbType.Int32);
+                parameters.Add("missing", null, DbType.String);
+                parameters.Add("dbnull", DBNull.Value, DbType.String);
+                parameters.Add("custom", new DbString { Value = "abc", IsAnsi = true }, DbType.Object);
+                const string sql = "select cast(@native as varchar(10)) + '|' + coalesce(@missing, 'NULL') + '|' + coalesce(@dbnull, 'NULL') + '|' + @custom";
+                var result = async ? await connection.QuerySingleAsync<string>(sql, parameters)
+                    : connection.QuerySingle<string>(sql, parameters);
+                Assert.Equal("123|NULL|NULL|abc", result);
+            }
+            finally
+            {
+                SqlMapper.AddTypeHandler(typeof(int), null!);
+            }
+        }
+
+        private sealed class IgnoredIntHandler : SqlMapper.TypeHandler<int>
+        {
+            public override int Parse(object value) => throw new NotSupportedException();
+            public override void SetValue(IDbDataParameter parameter, int value)
+                => throw new InvalidOperationException("Built-in type mapping should take precedence over this handler");
+        }
+
+        private sealed class ExplicitDbTypeValue
+        {
+            public string Text { get; set; } = "";
+        }
+
+        private sealed class ExplicitDbTypeHandler : SqlMapper.TypeHandler<ExplicitDbTypeValue>
+        {
+            public bool OverrideDbType;
+            public int Calls, SizeBeforeSetValue;
+            public byte PrecisionBeforeSetValue, ScaleBeforeSetValue;
+            public DbType DbTypeBeforeSetValue;
+            public ParameterDirection DirectionBeforeSetValue;
+            public IDbDataParameter? Parameter;
+            public override ExplicitDbTypeValue Parse(object value) => throw new NotSupportedException();
+            public override void SetValue(IDbDataParameter parameter, ExplicitDbTypeValue? value)
+            {
+                Calls++;
+                Parameter = parameter;
+                DbTypeBeforeSetValue = parameter.DbType;
+                DirectionBeforeSetValue = parameter.Direction;
+                SizeBeforeSetValue = parameter.Size;
+                PrecisionBeforeSetValue = parameter.Precision;
+                ScaleBeforeSetValue = parameter.Scale;
+                if (OverrideDbType) parameter.DbType = DbType.AnsiString;
+                else if (parameter.DbType == DbType.Object) parameter.DbType = DbType.String;
+                parameter.Value = value!.Text;
+            }
+        }
+
         [Fact]
         public void TestChangingDefaultStringTypeMappingToAnsiString()
         {
@@ -70,7 +168,7 @@ namespace Dapper.Tests
         public void TestCustomTypeMap()
         {
             // default mapping
-            var item = connection.Query<TypeWithMapping>("Select 'AVal' as A, 'BVal' as B").Single();
+            var item = connection.Query<TypeWithMapping>("Select 'AVal' as A, 'BVal' as B, 'CVal' as C").Single();
             Assert.Equal("AVal", item.A);
             Assert.Equal("BVal", item.B);
 
@@ -79,13 +177,13 @@ namespace Dapper.Tests
                 (type, columnName) => type.GetProperties().FirstOrDefault(prop => GetDescriptionFromAttribute(prop) == columnName)!);
             SqlMapper.SetTypeMap(typeof(TypeWithMapping), map);
 
-            item = connection.Query<TypeWithMapping>("Select 'AVal' as A, 'BVal' as B").Single();
+            item = connection.Query<TypeWithMapping>("Select 'AVal' as A, 'BVal' as B, 'CVal' as C").Single();
             Assert.Equal("BVal", item.A);
             Assert.Equal("AVal", item.B);
 
             // reset to default
             SqlMapper.SetTypeMap(typeof(TypeWithMapping), null);
-            item = connection.Query<TypeWithMapping>("Select 'AVal' as A, 'BVal' as B").Single();
+            item = connection.Query<TypeWithMapping>("Select 'AVal' as A, 'BVal' as B, 'CVal' as C").Single();
             Assert.Equal("AVal", item.A);
             Assert.Equal("BVal", item.B);
         }
@@ -436,6 +534,24 @@ namespace Dapper.Tests
             Assert.Equal(200, foo.Value);
         }
 
+        [Fact]
+        public void Issue2067_TestCustomValueCollection()
+        {
+            SqlMapper.AddTypeHandler(RatingValueHandler.Default);
+
+            var parameters = new
+            {
+                ListOfRatingValues = new List<RatingValue>
+                {
+                    new() { Value = 1 },
+                    new() { Value = 2 },
+                }
+            };
+
+            var result = connection.Query<int>("SELECT 1 WHERE 1 IN @ListOfRatingValues", parameters).Single();
+            Assert.Equal(1, result);
+        }
+
         public class StringListTypeHandler : SqlMapper.TypeHandler<List<string>>
         {
             private StringListTypeHandler()
@@ -751,6 +867,41 @@ namespace Dapper.Tests
             public Blarg SomeBlargValue { get; }
         }
 
+        [Fact]
+        public void Issue1900_HandlerRegisteredNullableStruct_Unchanged()
+        {
+            Issue1900_PointHandler.Register();
+
+            var row = connection.Query<Issue1900_Point?>("SELECT 5").Single();
+
+            Assert.Equal(new Issue1900_Point(5), row);
+            Assert.Equal(typeof(Issue1900_Point?), Issue1900_PointHandler.LastDestinationType); // handler still sees T?, not T
+        }
+
+        public readonly struct Issue1900_Point
+        {
+            public Issue1900_Point(int value) => Value = value;
+            public int Value { get; }
+        }
+
+        public class Issue1900_PointHandler : SqlMapper.ITypeHandler
+        {
+            public static void Register() => SqlMapper.AddTypeHandler(typeof(Issue1900_Point), Instance);
+            private Issue1900_PointHandler() { }
+            private static readonly Issue1900_PointHandler Instance = new();
+            public static Type? LastDestinationType { get; private set; }
+
+            object? SqlMapper.ITypeHandler.Parse(Type destinationType, object value)
+            {
+                LastDestinationType = destinationType;
+                Assert.IsType<int>(value); // checking not DbNull etc
+                return new Issue1900_Point((int)value);
+            }
+
+            void SqlMapper.ITypeHandler.SetValue(IDbDataParameter parameter, object value)
+                => parameter.Value = value is Issue1900_Point point ? point.Value : value;
+        }
+
         [Theory]
         [InlineData(true)]
         [InlineData(false)]
@@ -874,6 +1025,95 @@ namespace Dapper.Tests
             public bool Equals(Issue1959_Raw other)
                 => other.Value == Value;
             public override string ToString() => Value.ToString();
+        }
+
+        [Fact]
+        public void Issue1234_TypeHandlerWrongDbType()
+        {
+            connection.Execute("CREATE TABLE #Issue1234 (Bytes VARBINARY(16) NULL);");
+            try
+            {
+                // a handler that overrides SetNullValue can configure the parameter for nulls (can insert null)
+                SqlMapper.ResetTypeHandlers();
+                SqlMapper.AddTypeHandler(typeof(Issue1234Class), BinaryFixedTypeHandler.Default);
+
+                connection.Execute("INSERT INTO #Issue1234 (Bytes) VALUES (@Value);", new { Value = new Issue1234Class() });
+                connection.Execute("INSERT INTO #Issue1234 (Bytes) VALUES (@Value);", new { Value = (Issue1234Class?)null });
+                Assert.Equal(1, connection.ExecuteScalar<int>("SELECT COUNT(1) FROM #Issue1234 WHERE Bytes IS NULL;"));
+
+                // without the override, behaviour is unchanged: the DbType is left alone, so SQL Server sees nvarchar
+                SqlMapper.ResetTypeHandlers();
+                SqlMapper.AddTypeHandler(typeof(Issue1234Class), BinaryBrokenTypeHandler.Default);
+
+                connection.Execute("INSERT INTO #Issue1234 (Bytes) VALUES (@Value);", new { Value = new Issue1234Class() });
+                var exception = Assert.ThrowsAny<DbException>(() => connection.Execute("INSERT INTO #Issue1234 (Bytes) VALUES (@Value);", new { Value = (Issue1234Class?)null }));
+                Assert.Contains("varbinary", exception.Message);
+            }
+            finally
+            {
+                SqlMapper.ResetTypeHandlers();
+                connection.Execute("DROP TABLE #Issue1234;");
+            }
+        }
+
+        [Fact]
+        public void Issue1234_DefaultSetNullValueOnlyAssignsDBNull()
+        {
+            using var command = connection.CreateCommand();
+            var parameter = command.CreateParameter();
+            parameter.DbType = DbType.Guid;
+            var handler = new RecordingTypeHandler();
+
+            ((SqlMapper.ITypeHandler)handler).SetValue(parameter, DBNull.Value);
+
+            Assert.Same(DBNull.Value, parameter.Value);
+            Assert.Equal(DbType.Guid, parameter.DbType);
+            Assert.False(handler.SetValueCalled);
+        }
+
+        private sealed class RecordingTypeHandler : SqlMapper.TypeHandler<Issue1234Class>
+        {
+            public bool SetValueCalled { get; private set; }
+            public override Issue1234Class Parse(object value) => new Issue1234Class();
+            public override void SetValue(IDbDataParameter parameter, Issue1234Class? value) => SetValueCalled = true;
+        }
+
+        public class Issue1234Class { }
+
+        public class BinaryBrokenTypeHandler : SqlMapper.TypeHandler<Issue1234Class>
+        {
+            protected BinaryBrokenTypeHandler() { }
+
+            // Make the field type ITypeHandler to ensure it cannot be used with SqlMapper.AddTypeHandler<T>(TypeHandler<T>)
+            // by mistake.
+            public static readonly SqlMapper.ITypeHandler Default = new BinaryBrokenTypeHandler();
+
+            public override Issue1234Class Parse(object value)
+            {
+                return new Issue1234Class();
+            }
+
+            public override void SetValue(IDbDataParameter parameter, Issue1234Class? value)
+            {
+                parameter.DbType = DbType.Binary;
+                parameter.Value = BitConverter.GetBytes(value!.GetHashCode());
+            }
+        }
+
+        public class BinaryFixedTypeHandler : BinaryBrokenTypeHandler
+        {
+            private BinaryFixedTypeHandler() { }
+
+            // Make the field type ITypeHandler to ensure it cannot be used with SqlMapper.AddTypeHandler<T>(TypeHandler<T>)
+            // by mistake.
+            public new static readonly SqlMapper.ITypeHandler Default = new BinaryFixedTypeHandler();
+
+            // Additionally implement SetNullValue to set the correct DbType on the parameter
+            public override void SetNullValue(IDbDataParameter parameter)
+            {
+                parameter.DbType = DbType.Binary;
+                base.SetNullValue(parameter);
+            }
         }
     }
 

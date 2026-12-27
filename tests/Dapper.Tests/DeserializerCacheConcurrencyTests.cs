@@ -100,6 +100,11 @@ namespace Dapper.Tests
             => AssertShapesNeverMix((cnn, mode) => Task.FromResult(
                 cnn.Query(MultiMapSql, new[] { typeof(Row), typeof(Tag) }, values => ((Tag)values[1]).Label, new { mode }, splitOn: "Id").Single()));
 
+        [Fact]
+        public void MultiMapAsync_DoesNotPairDeserializersFromDifferentShapes()
+            => AssertShapesNeverMix(async (cnn, mode) =>
+                (await cnn.QueryAsync<Row, Tag, string?>(MultiMapSql, (_, tag) => tag.Label, new { mode }, splitOn: "Id")).Single());
+
         private static void AssertShapesNeverMix(Func<SqliteConnection, int, Task<string?>> read)
         {
             var failures = new ConcurrentQueue<string>();

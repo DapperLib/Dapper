@@ -453,7 +453,6 @@ namespace Dapper
                 if (command.Buffered)
                 {
                     var buffer = new List<T>();
-                    var convertToType = Nullable.GetUnderlyingType(effectiveType) ?? effectiveType;
                     while (await reader.ReadAsync(cancel).ConfigureAwait(false))
                     {
                         object val = func(reader);
@@ -617,8 +616,7 @@ namespace Dapper
                         while (pending.Count != 0)
                         {
                             var pair = pending.Dequeue();
-                            using (pair.Command) { /* dispose commands */ }
-                            total += await pair.Task.ConfigureAwait(false);
+                            using (pair.Command) { total += await pair.Task.ConfigureAwait(false); }
                         }
                     }
                     finally
@@ -956,11 +954,12 @@ namespace Dapper
             {
                 if (wasClosed) await cnn.TryOpenAsync(command.CancellationToken).ConfigureAwait(false);
                 reader = await ExecuteReaderWithFlagsFallbackAsync(cmd, wasClosed, CommandBehavior.SequentialAccess | CommandBehavior.SingleResult, command.CancellationToken).ConfigureAwait(false);
-                var results = MultiMapImpl<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh, TReturn>(null, CommandDefinition.ForCallback(command.Parameters, command.Flags), map, splitOn, reader, identity, true, info);
                 if (command.Buffered)
                 {
-                    return results.ToList();
+                    return await ReadMultiMapBufferedAsync(reader, command, splitOn, identity, info,
+                        (deserializer, others) => GenerateMapper<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh, TReturn>(deserializer, others, map)).ConfigureAwait(false);
                 }
+                var results = MultiMapImpl<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh, TReturn>(null, CommandDefinition.ForCallback(command.Parameters, command.Flags), map, splitOn, reader, identity, true, info);
                 wasClosed = false; // handing back open reader; rely on command-behavior
                 var deferred = ExecuteReaderSync(reader, results);
                 reader = null; // to prevent it being disposed before the caller gets to see it
@@ -990,11 +989,24 @@ namespace Dapper
         /// <param name="commandType">Is it a stored proc or a batch?</param>
         /// <returns>An enumerable of <typeparamref name="TReturn"/>.</returns>
         [System.Diagnostics.CodeAnalysis.SuppressMessage("ApiDesign", "RS0026:Do not add multiple public overloads with optional parameters", Justification = "Grandfathered")]
-        public static Task<IEnumerable<TReturn>> QueryAsync<TReturn>(this IDbConnection cnn, string sql, Type[] types, Func<object[], TReturn> map, object? param = null, IDbTransaction? transaction = null, bool buffered = true, string splitOn = "Id", int? commandTimeout = null, CommandType? commandType = null)
-        {
-            var command = new CommandDefinition(sql, param, transaction, commandTimeout, commandType, buffered ? CommandFlags.Buffered : CommandFlags.None, default);
-            return MultiMapAsync(cnn, command, types, map, splitOn);
-        }
+        public static Task<IEnumerable<TReturn>> QueryAsync<TReturn>(this IDbConnection cnn, string sql, Type[] types, Func<object[], TReturn> map, object? param = null, IDbTransaction? transaction = null, bool buffered = true, string splitOn = "Id", int? commandTimeout = null, CommandType? commandType = null) =>
+            MultiMapAsync(cnn,
+                new CommandDefinition(sql, param, transaction, commandTimeout, commandType, buffered ? CommandFlags.Buffered : CommandFlags.None, default), types, map, splitOn);
+
+        /// <summary>
+        /// Perform an asynchronous multi-mapping query with an arbitrary number of input types.
+        /// This returns a single type, combined from the raw types via <paramref name="map"/>.
+        /// </summary>
+        /// <typeparam name="TReturn">The combined type to return.</typeparam>
+        /// <param name="cnn">The connection to query on.</param>
+        /// <param name="types">Array of types in the recordset.</param>
+        /// <param name="splitOn">The field we should split and read the second object from (default: "Id").</param>
+        /// <param name="command">The command to execute.</param>
+        /// <param name="map">The function to map row types to the return type.</param>
+        /// <returns>An enumerable of <typeparamref name="TReturn"/>.</returns>
+        [System.Diagnostics.CodeAnalysis.SuppressMessage("ApiDesign", "RS0026:Do not add multiple public overloads with optional parameters", Justification = "Grandfathered")]
+        public static Task<IEnumerable<TReturn>> QueryAsync<TReturn>(this IDbConnection cnn, CommandDefinition command, Type[] types, Func<object[], TReturn> map, string splitOn = "Id") =>
+            MultiMapAsync(cnn, command, types, map, splitOn);
 
         private static async Task<IEnumerable<TReturn>> MultiMapAsync<TReturn>(this IDbConnection cnn, CommandDefinition command, Type[] types, Func<object[], TReturn> map, string splitOn)
         {
@@ -1013,11 +1025,12 @@ namespace Dapper
             {
                 if (wasClosed) await cnn.TryOpenAsync(command.CancellationToken).ConfigureAwait(false);
                 reader = await ExecuteReaderWithFlagsFallbackAsync(cmd, wasClosed, CommandBehavior.SequentialAccess | CommandBehavior.SingleResult, command.CancellationToken).ConfigureAwait(false);
-                var results = MultiMapImpl(null, CommandDefinition.ForCallback(command.Parameters, command.Flags), types, map, splitOn, reader, identity, true, info);
                 if (command.Buffered)
                 {
-                    return results.ToList();
+                    return await ReadMultiMapBufferedAsync(reader, command, splitOn, identity, info,
+                        (deserializer, others) => GenerateMapper(types.Length, deserializer, others, map)).ConfigureAwait(false);
                 }
+                var results = MultiMapImpl(null, CommandDefinition.ForCallback(command.Parameters, command.Flags), types, map, splitOn, reader, identity, true, info);
                 wasClosed = false; // handing back open reader; rely on command-behavior
                 var deferred = ExecuteReaderSync(reader, results);
                 reader = null; // to prevent it being disposed before the caller gets to see it
@@ -1028,6 +1041,30 @@ namespace Dapper
                 using (reader) { /* dispose if non-null */ }
                 if (wasClosed) cnn.Close();
             }
+        }
+
+        private static async Task<List<TReturn>> ReadMultiMapBufferedAsync<TReturn>(DbDataReader reader, CommandDefinition command, string splitOn, Identity identity, CacheInfo info,
+            Func<Func<DbDataReader, object>, Func<DbDataReader, object>[], Func<DbDataReader, TReturn>> createMapper)
+        {
+            var cancel = command.CancellationToken;
+            var deserializer = info.Deserializer;
+            int hash = GetColumnHash(reader);
+            if (deserializer?.OtherDeserializers is null || hash != deserializer.Hash)
+            {
+                var deserializers = GenerateDeserializers(identity, splitOn, reader);
+                deserializer = info.Deserializer = new DeserializerState(hash, deserializers[0], deserializers.Skip(1).ToArray());
+                if (command.AddToCache) SetQueryCache(identity, info);
+            }
+
+            var mapIt = createMapper(deserializer.Func, deserializer.OtherDeserializers!);
+            var buffer = new List<TReturn>();
+            while (await reader.ReadAsync(cancel).ConfigureAwait(false))
+            {
+                buffer.Add(mapIt(reader));
+            }
+            while (await reader.NextResultAsync(cancel).ConfigureAwait(false)) { }
+            CommandDefinition.ForCallback(command.Parameters, command.Flags).OnCompleted();
+            return buffer;
         }
 
         private static IEnumerable<T> ExecuteReaderSync<T>(DbDataReader reader, Type effectiveType, Func<DbDataReader, object> func, object? parameters)
@@ -1377,7 +1414,6 @@ namespace Dapper
 
                     var func = deserializer.Func;
 
-                    var convertToType = Nullable.GetUnderlyingType(effectiveType) ?? effectiveType;
                     while (await reader.ReadAsync(cancel).ConfigureAwait(false))
                     {
                         object val = func(reader);

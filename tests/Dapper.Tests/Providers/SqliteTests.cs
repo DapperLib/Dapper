@@ -170,7 +170,14 @@ namespace Dapper.Tests
             Common.DapperEnumValue(connection);
         }
 
-
+        [FactSqlite]
+        public void DynamicParametersLiteralNameIsCaseInsensitive()
+        {
+            using var connection = GetSQLiteConnection();
+            var args = new DynamicParameters();
+            args.Add("Id", 42);
+            Assert.Equal(42, connection.QuerySingle<int>("select {=id}", args));
+        }
 
         [FactSqlite]
         public void Isse467_SqliteLikesParametersWithPrefix()
