@@ -1272,6 +1272,61 @@ select 42", p, buffered: true).Single();
             }
         }
 
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(5)]
+        [InlineData(9)]
+        [InlineData(10)]
+        [InlineData(11)]
+        [InlineData(150)]
+        [InlineData(1500)]
+        public void DynamicParameterNumber(int count)
+        {
+            // checking no oddities adding different numbers of dynamic parameters
+            int expected = 0;
+            var sql = new System.Text.StringBuilder("select 0");
+            var args = new DynamicParameters();
+            for (int i = 1; i <= count; i++)
+            {
+                expected += i;
+                sql.Append("+@a").Append(i);
+                args.Add("a" + i, i);
+            }
+            var actual = connection.QuerySingle<int>(sql.ToString(), args);
+            Assert.Equal(expected, actual);
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(20)]
+        public void DynamicParameterNames_CaseVariantsMatchProvider(int padding)
+        {
+            // SQL Server matches parameter names ignoring case, so "X" re-uses "x"; that must not
+            // depend on how many parameters the command already has
+            var args = new DynamicParameters();
+            for (int i = 0; i < padding; i++) args.Add("pad" + i, i);
+            args.Add("x", 1);
+            args.Add("X", 2);
+            Assert.Equal(2, connection.QuerySingle<int>("select @x", args));
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(20)]
+        public void DynamicParameterNames_AfterListExpansion(int padding)
+        {
+            // "ids" expands to ids1, ids2; a later explicit "ids1" updates the expanded parameter
+            // rather than adding a duplicate, however many parameters the command already has
+            var args = new DynamicParameters();
+            for (int i = 0; i < padding; i++) args.Add("pad" + i, i);
+            args.Add("ids", new[] { 1, 2 });
+            args.Add("ids1", 99);
+            var row = connection.QuerySingle<(int Found, int Value)>("select case when 1 in @ids then 1 else 0 end, @ids1", args);
+            Assert.Equal(0, row.Found);
+            Assert.Equal(99, row.Value);
+        }
+
         [Fact]
         public void TestSupportForDynamicParametersOutputExpressions_Query_NonBuffered()
         {

@@ -144,6 +144,24 @@ namespace Dapper.Tests
             Assert.Equal(42, connection.QuerySingle<int>("select {=id}", args));
         }
 
+        [FactSqlite]
+        public void DynamicParameterNames_CaseVariantsStayDistinct()
+        {
+            // SQLite parameter names are case-sensitive, so "x" and "X" are different parameters;
+            // that must not depend on how many parameters the command already has (#2037)
+            using var connection = GetSQLiteConnection();
+            foreach (var padding in new[] { 0, 20 })
+            {
+                var args = new DynamicParameters();
+                for (int i = 0; i < padding; i++) args.Add("pad" + i, i);
+                args.Add("x", 1);
+                args.Add("X", 2);
+                var row = connection.QuerySingle<(long Lower, long Upper)>("select @x, @X", args);
+                Assert.Equal(1, row.Lower);
+                Assert.Equal(2, row.Upper);
+            }
+        }
+
         
 
         [FactSqlite]
