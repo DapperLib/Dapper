@@ -173,6 +173,7 @@ namespace Dapper
         // so concurrent registrations cannot lose each other's updates, volatile so readers always
         // observe the latest published snapshot
         private static volatile Dictionary<Type, TypeMapEntry> typeMap;
+        private static readonly Dictionary<Type, TypeMapEntry> defaultTypeMap;
         private static readonly object typeMapSyncLock = new();
 
         [Flags]
@@ -206,7 +207,7 @@ namespace Dapper
 
         static SqlMapper()
         {
-            typeMap = new Dictionary<Type, TypeMapEntry>(41
+            typeMap = defaultTypeMap = new Dictionary<Type, TypeMapEntry>(41
 #if NET6_0_OR_GREATER
                 + 4 // {Date|Time}Only[?]
 #endif
@@ -2209,7 +2210,8 @@ namespace Dapper
             // keep in mind SQL support up to 2000 params easily in sp_executesql, needing more is rare
 
             bool isCustomQueryParameter = value is IEnumerable<ICustomQueryParameter>;
-            if (FeatureSupport.Get(command.Connection).Arrays && !isCustomQueryParameter)
+            var features = FeatureSupport.Get(command.Connection);
+            if (features.Arrays && !isCustomQueryParameter && (!features.TypedLists || TryGetTypedList(ref value)))
             {
                 var arrayParm = command.CreateParameter();
                 arrayParm.Value = SanitizeParameterValue(value);
@@ -2360,6 +2362,62 @@ namespace Dapper
                         }, RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant);
                     }
                 }
+            }
+        }
+
+        /// <summary>
+        /// Makes sure that a sequence is a strongly typed array or list, copying it to a list if needed.
+        /// Returns false if the items have to be sent individually instead: their common type is not known,
+        /// or a type handler or a custom type map applies to them.
+        /// </summary>
+        private static bool TryGetTypedList(ref object? value)
+        {
+            if (value is not IEnumerable sequence) return false;
+
+            Type? itemType = null;
+            foreach (var type in value.GetType().GetInterfaces())
+            {
+                if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IEnumerable<>))
+                {
+                    if (itemType is not null) return false; // more than one candidate
+                    itemType = type.GetGenericArguments()[0];
+                }
+            }
+            if (itemType is null || itemType == typeof(object) || itemType.IsAbstract) return false;
+
+#pragma warning disable 618
+            LookupDbType(itemType, "", false, out var handler);
+#pragma warning restore 618
+            var valueType = Nullable.GetUnderlyingType(itemType) ?? itemType;
+            if (handler is not null || HasCustomTypeMap(valueType)) return false;
+
+            if (valueType.IsEnum)
+            {
+                var underlyingType = Enum.GetUnderlyingType(valueType);
+                if (HasCustomTypeMap(underlyingType)) return false;
+                itemType = itemType == valueType ? underlyingType : typeof(Nullable<>).MakeGenericType(underlyingType);
+            }
+            else if (value is IList)
+            {
+                return true;
+            }
+
+            // not an array, because a byte[] would be sent as a binary value
+            var items = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(itemType))!;
+            foreach (var item in sequence)
+            {
+#pragma warning disable 618
+                items.Add(item is null ? null : SanitizeParameterValue(item));
+#pragma warning restore 618
+            }
+            value = items;
+            return true;
+
+            static bool HasCustomTypeMap(Type type)
+            {
+                typeMap.TryGetValue(type, out var current);
+                defaultTypeMap.TryGetValue(type, out var original);
+                return current.DbType != original.DbType;
             }
         }
 

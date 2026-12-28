@@ -12,7 +12,7 @@ namespace Dapper
             Default = new FeatureSupport(false),
             Postgres = new FeatureSupport(true),
             ClickHouse = new FeatureSupport(true),
-            YDB = new FeatureSupport(true);
+            YDB = new FeatureSupport(true, typedLists: true);
 
         /// <summary>
         /// Gets the feature set based on the passed connection
@@ -27,14 +27,20 @@ namespace Dapper
             return Default;
         }
 
-        private FeatureSupport(bool arrays)
+        private FeatureSupport(bool arrays, bool typedLists = false)
         {
             Arrays = arrays;
+            TypedLists = typedLists;
         }
 
         /// <summary>
         /// True if the db supports array columns e.g. Postgresql
         /// </summary>
         public bool Arrays { get; }
+
+        /// <summary>
+        /// True if an array parameter must be a strongly typed array or list, not just any sequence e.g. YDB
+        /// </summary>
+        public bool TypedLists { get; }
     }
 }
