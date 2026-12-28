@@ -1,5 +1,6 @@
 ﻿#if !NETFRAMEWORK // Ydb.Sdk requires .NET
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
@@ -34,12 +35,18 @@ namespace Dapper.Tests
             "list" => values.ToList(),
             "hashset" => new HashSet<T>(values),
             "linq" => values.Select(value => value),
+            "collection" => new UntypedCollection<T>(values),
             _ => throw new ArgumentOutOfRangeException(nameof(shape))
         };
 
+        private sealed class UntypedCollection<T>(T[] values) : ArrayList(values), IEnumerable<T> // an IList, but not an IList<T>
+        {
+            IEnumerator<T> IEnumerable<T>.GetEnumerator() => ((IEnumerable<T>)ToArray(typeof(T))).GetEnumerator();
+        }
+
         public static IEnumerable<object[]> InListCases()
         {
-            foreach (string shape in new[] { "array", "list", "hashset", "linq" })
+            foreach (string shape in new[] { "array", "list", "hashset", "linq", "collection" })
             foreach (bool dynamicParameters in new[] { false, true })
             foreach (bool async in new[] { false, true })
                 yield return new object[] { shape, dynamicParameters, async };
