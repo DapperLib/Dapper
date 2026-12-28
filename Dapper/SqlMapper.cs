@@ -3957,6 +3957,10 @@ namespace Dapper
                 il.Emit(OpCodes.Stloc, valueCopyLocals.ObjectLocal); // stack is now [...][value-as-object]
             }
 
+            il.Emit(OpCodes.Dup); // stack is now [...][value-as-object][value-as-object]
+            il.Emit(OpCodes.Isinst, typeof(DBNull)); // stack is now [...][value-as-object][DBNull or null]
+            il.Emit(OpCodes.Brtrue_S, isDbNullLabel); // stack is now [...][value-as-object]
+
             if (memberType == typeof(char) || memberType == typeof(char?))
             {
                 il.EmitCall(OpCodes.Call, typeof(SqlMapper).GetMethod(
@@ -3964,10 +3968,6 @@ namespace Dapper
             }
             else
             {
-                il.Emit(OpCodes.Dup); // stack is now [...][value-as-object][value-as-object]
-                il.Emit(OpCodes.Isinst, typeof(DBNull)); // stack is now [...][value-as-object][DBNull or null]
-                il.Emit(OpCodes.Brtrue_S, isDbNullLabel); // stack is now [...][value-as-object]
-
                 // unbox nullable enums as the primitive, i.e. byte etc
 
                 var nullUnderlyingType = Nullable.GetUnderlyingType(memberType);

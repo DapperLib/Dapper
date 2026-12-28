@@ -1,5 +1,6 @@
 ﻿using Xunit;
 using System.Linq;
+using System.Threading.Tasks;
 namespace Dapper.Tests
 {
     [Collection(NonParallelDefinition.Name)]
@@ -11,6 +12,79 @@ namespace Dapper.Tests
 
     public abstract class NullTests<TProvider> : TestBase<TProvider> where TProvider : DatabaseProvider
     {
+        [Theory]
+        [InlineData(false, false)]
+        [InlineData(false, true)]
+        [InlineData(true, false)]
+        [InlineData(true, true)]
+        public async Task Issue1717_CharMembersRespectDBNull(bool applyNulls, bool async)
+        {
+            bool oldSetting = SqlMapper.Settings.ApplyNullValues;
+            try
+            {
+                SqlMapper.Settings.ApplyNullValues = applyNulls;
+                SqlMapper.PurgeQueryCache();
+                const string sql = "select cast(NULL as varchar(1)) as Value, cast(NULL as varchar(1)) as Initialized, cast(NULL as varchar(1)) as Optional, cast(NULL as varchar(1)) as Field";
+                var row = async ? await connection.QuerySingleAsync<CharMembers>(sql) : connection.QuerySingle<CharMembers>(sql);
+                Assert.Equal('\0', row.Value);
+                Assert.Equal('X', row.Initialized);
+                Assert.Equal('Z', row.Field);
+                Assert.Equal(applyNulls ? (char?)null : 'Y', row.Optional);
+            }
+            finally
+            {
+                SqlMapper.Settings.ApplyNullValues = oldSetting;
+                SqlMapper.PurgeQueryCache();
+            }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Issue1717_CharConstructorParametersUseDefaults(bool async)
+        {
+            const string sql = "select cast(NULL as varchar(1)) as Value, cast(NULL as varchar(1)) as Optional";
+            var row = async ? await connection.QuerySingleAsync<CharConstructor>(sql) : connection.QuerySingle<CharConstructor>(sql);
+            Assert.Equal('\0', row.Value);
+            Assert.Null(row.Optional);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Issue1717_NullFirstCharColumnMeansMissingChild(bool async)
+        {
+            const string sql = "select 1 as Id, cast(NULL as varchar(1)) as Code";
+            var rows = async
+                ? await connection.QueryAsync<CharParent, CharChild, CharChild>(sql, (_, child) => child, splitOn: "Code")
+                : connection.Query<CharParent, CharChild, CharChild>(sql, (_, child) => child, splitOn: "Code");
+            Assert.Null(rows.Single());
+        }
+
+        [Theory]
+        [InlineData("")]
+        [InlineData("AB")]
+        public void Issue1717_InvalidNonNullCharValuesStillThrow(string value)
+        {
+            Assert.Throws<System.Data.DataException>(() => connection.QuerySingle<CharMembers>(
+                "select @Value as Value", new { Value = value }));
+        }
+
+        private sealed class CharMembers
+        {
+            public char Value { get; set; }
+            public char Initialized { get; set; } = 'X';
+            public char? Optional { get; set; } = 'Y';
+            public char Field = 'Z';
+        }
+        private sealed class CharConstructor(char value, char? optional)
+        {
+            public char Value { get; } = value;
+            public char? Optional { get; } = optional;
+        }
+        private sealed class CharParent { public int Id { get; set; } }
+        private sealed class CharChild { public char Code { get; set; } }
+
         [Fact]
         public void TestNullableDefault()
         {
