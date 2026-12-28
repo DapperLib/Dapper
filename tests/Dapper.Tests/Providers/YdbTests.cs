@@ -125,7 +125,10 @@ namespace Dapper.Tests
             using var conn = Provider.GetOpenConnection();
             const string sql = $"select id from {Items} where id in @ids order by id";
             Assert.Equal(new[] { 1, 3 }, conn.Query<int>(sql, new { ids = ToShape(shape, ItemId.First, ItemId.Third) }));
-            Assert.Equal(new[] { 1, 3 }, conn.Query<int>(sql, new { ids = ToShape<ItemId?>(shape, ItemId.First, null, ItemId.Third) }));
+
+            var nullable = ToShape<ItemId?>(shape, ItemId.First, null, ItemId.Third);
+            Assert.Equal(new[] { 1, 3 }, conn.Query<int>(sql, new { ids = nullable }));
+            Assert.Equal(3, conn.QuerySingle<int>("select ListLength(@ids)", new { ids = nullable })); // the null is kept
         }
 
         private readonly struct WrappedId(int value)

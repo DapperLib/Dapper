@@ -2375,9 +2375,12 @@ namespace Dapper
             if (value is not IEnumerable sequence) return false;
 
             Type? itemType = null;
+            bool isTypedList = false;
             foreach (var type in value.GetType().GetInterfaces())
             {
-                if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(IEnumerable<>))
+                var definition = type.IsGenericType ? type.GetGenericTypeDefinition() : null;
+                if (definition == typeof(IList<>)) isTypedList = value is IList;
+                if (definition == typeof(IEnumerable<>))
                 {
                     if (itemType is not null) return false; // more than one candidate
                     itemType = type.GetGenericArguments()[0];
@@ -2397,7 +2400,7 @@ namespace Dapper
                 if (HasCustomTypeMap(underlyingType)) return false;
                 itemType = itemType == valueType ? underlyingType : typeof(Nullable<>).MakeGenericType(underlyingType);
             }
-            else if (value is IList)
+            else if (isTypedList)
             {
                 return true;
             }
