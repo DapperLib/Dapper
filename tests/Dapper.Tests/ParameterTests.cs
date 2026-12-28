@@ -761,6 +761,25 @@ namespace Dapper.Tests
         }
 
         [Fact]
+        public void DataTableParametersViaDictionary_NoTypeName()
+        {
+            try { connection.Execute("drop proc #DataTableParameters"); } catch { /* don't care */ }
+            try { connection.Execute("drop table #DataTableParameters"); } catch { /* don't care */ }
+            try { connection.Execute("drop type MyTVPType"); } catch { /* don't care */ }
+            connection.Execute("create type MyTVPType as table (id int)");
+            connection.Execute("create proc #DataTableParameters @ids MyTVPType readonly as select count(1) from @ids");
+
+            // see #1703: a stored procedure doesn't need the type name
+            var table = new DataTable { Columns = { { "id", typeof(int) } }, Rows = { { 1 }, { 2 }, { 3 } } };
+            IDictionary<string, object> args = new Dictionary<string, object>(1)
+            {
+                ["ids"] = table
+            };
+            int count = connection.Query<int>("#DataTableParameters", args, commandType: CommandType.StoredProcedure).First();
+            Assert.Equal(3, count);
+        }
+
+        [Fact]
         public void SO26468710_InWithTVPs()
         {
             // this is just to make it re-runnable; normally you only do this once

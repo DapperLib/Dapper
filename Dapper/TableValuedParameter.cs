@@ -44,7 +44,8 @@ namespace Dapper
             {
                 typeName = table.GetTypeName();
             }
-            if (!string.IsNullOrEmpty(typeName)) StructuredHelper.ConfigureTVP(parameter, typeName);
+            // a stored procedure can be called without a type name, but the parameter must still be structured
+            if (table is not null || !string.IsNullOrEmpty(typeName)) StructuredHelper.ConfigureTVP(parameter, typeName);
         }
     }
 }
