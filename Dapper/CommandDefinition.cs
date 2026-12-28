@@ -121,22 +121,31 @@ namespace Dapper
         internal IDbCommand SetupCommand(IDbConnection cnn, Action<IDbCommand, object?>? paramReader)
         {
             var cmd = cnn.CreateCommand();
-            var init = GetInit(cmd.GetType());
-            init?.Invoke(cmd);
-            if (Transaction is not null)
-                cmd.Transaction = Transaction;
-            cmd.CommandText = CommandText;
-            if (CommandTimeout.HasValue)
+            try
             {
-                cmd.CommandTimeout = CommandTimeout.Value;
+                var init = GetInit(cmd.GetType());
+                init?.Invoke(cmd);
+                if (Transaction is not null)
+                    cmd.Transaction = Transaction;
+                cmd.CommandText = CommandText;
+                if (CommandTimeout.HasValue)
+                {
+                    cmd.CommandTimeout = CommandTimeout.Value;
+                }
+                else if (SqlMapper.Settings.CommandTimeout.HasValue)
+                {
+                    cmd.CommandTimeout = SqlMapper.Settings.CommandTimeout.Value;
+                }
+                cmd.CommandType = CommandTypeDirect;
+                paramReader?.Invoke(cmd, Parameters);
+                return cmd;
             }
-            else if (SqlMapper.Settings.CommandTimeout.HasValue)
+            catch
             {
-                cmd.CommandTimeout = SqlMapper.Settings.CommandTimeout.Value;
+                try { cmd.Dispose(); }
+                catch { /* preserve the setup exception */ }
+                throw;
             }
-            cmd.CommandType = CommandTypeDirect;
-            paramReader?.Invoke(cmd, Parameters);
-            return cmd;
         }
 
         private static SqlMapper.Link<Type, Action<IDbCommand>>? commandInitCache;

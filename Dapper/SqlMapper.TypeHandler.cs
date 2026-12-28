@@ -19,6 +19,20 @@ namespace Dapper
             public abstract void SetValue(IDbDataParameter parameter, T? value);
 
             /// <summary>
+            /// Assign the value of a parameter before a command executes, when the value is null
+            /// </summary>
+            /// <param name="parameter">The parameter to configure</param>
+            /// <remarks>
+            /// By default this only sets <see cref="IDataParameter.Value"/> to <see cref="DBNull.Value"/>. Override it to configure
+            /// the parameter further, for example to set the same <see cref="IDataParameter.DbType"/> that
+            /// <see cref="SetValue(IDbDataParameter, T)"/> would, for providers that cannot infer the type of a null value.
+            /// </remarks>
+            public virtual void SetNullValue(IDbDataParameter parameter)
+            {
+                parameter.Value = DBNull.Value;
+            }
+
+            /// <summary>
             /// Parse a database value back to a typed value
             /// </summary>
             /// <param name="value">The value from the database</param>
@@ -29,7 +43,7 @@ namespace Dapper
             {
                 if (value is DBNull)
                 {
-                    parameter.Value = value;
+                    SetNullValue(parameter);
                 }
                 else
                 {

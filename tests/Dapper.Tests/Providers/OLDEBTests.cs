@@ -41,6 +41,20 @@ namespace Dapper.Tests
             Assert.Equal(9, value);
         }
 
+        [Theory]
+        [InlineData(false, false)]
+        [InlineData(false, true)]
+        [InlineData(true, false)]
+        [InlineData(true, true)]
+        public void EmptyListWithScalarPositionalParameter(bool listFirst, bool dynamicParameters)
+        {
+            using var connection = GetOleDbConnection();
+            var sql = listFirst ? "select 1 where 1 in ?ids? and ?tenant? = 42" : "select 1 where ?tenant? = 42 and 1 in ?ids?";
+            var values = new { ids = Array.Empty<int>(), tenant = 42 };
+            object parameters = dynamicParameters ? new DynamicParameters(values) : values;
+            Assert.Empty(connection.Query<int>(sql, parameters));
+        }
+
         [Fact]
         public void Issue601_InternationalParameterNamesWork_OleDb()
         {

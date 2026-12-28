@@ -385,13 +385,13 @@ namespace Dapper
         /// <param name="sql">The SQL to execute for this query.</param>
         /// <param name="map">The function to map row types to the return type.</param>
         /// <param name="param">The parameters to use for this query.</param>
-        /// <param name="transaction">The transaction to use for this query.</param>
+        /// <param name="transaction">The transaction to use for this query (default: <see cref="Transaction"/>).</param>
         /// <param name="buffered">Whether to buffer the results in memory.</param>
         /// <param name="splitOn">The field we should split and read the second object from (default: "Id").</param>
-        /// <param name="commandTimeout">Number of seconds before command execution timeout.</param>
+        /// <param name="commandTimeout">Number of seconds before command execution timeout (default: the timeout passed to <see cref="Init"/>).</param>
         /// <returns>An enumerable of <typeparamref name="TReturn"/>.</returns>
         public IEnumerable<TReturn> Query<TFirst, TSecond, TReturn>(string sql, Func<TFirst, TSecond, TReturn> map, dynamic param = null, IDbTransaction transaction = null, bool buffered = true, string splitOn = "Id", int? commandTimeout = null) =>
-            _connection.Query(sql, map, param as object, transaction, buffered, splitOn, commandTimeout);
+            _connection.Query(sql, map, param as object, transaction ?? Transaction, buffered, splitOn, commandTimeout ?? _commandTimeout);
 
         /// <summary>
         /// Perform a multi-mapping query with 3 input types. 
@@ -404,13 +404,13 @@ namespace Dapper
         /// <param name="sql">The SQL to execute for this query.</param>
         /// <param name="map">The function to map row types to the return type.</param>
         /// <param name="param">The parameters to use for this query.</param>
-        /// <param name="transaction">The transaction to use for this query.</param>
+        /// <param name="transaction">The transaction to use for this query (default: <see cref="Transaction"/>).</param>
         /// <param name="buffered">Whether to buffer the results in memory.</param>
         /// <param name="splitOn">The field we should split and read the second object from (default: "Id").</param>
-        /// <param name="commandTimeout">Number of seconds before command execution timeout.</param>
+        /// <param name="commandTimeout">Number of seconds before command execution timeout (default: the timeout passed to <see cref="Init"/>).</param>
         /// <returns>An enumerable of <typeparamref name="TReturn"/>.</returns>
         public IEnumerable<TReturn> Query<TFirst, TSecond, TThird, TReturn>(string sql, Func<TFirst, TSecond, TThird, TReturn> map, dynamic param = null, IDbTransaction transaction = null, bool buffered = true, string splitOn = "Id", int? commandTimeout = null) =>
-            _connection.Query(sql, map, param as object, transaction, buffered, splitOn, commandTimeout);
+            _connection.Query(sql, map, param as object, transaction ?? Transaction, buffered, splitOn, commandTimeout ?? _commandTimeout);
 
         /// <summary>
         /// Perform a multi-mapping query with 4 input types. 
@@ -424,13 +424,13 @@ namespace Dapper
         /// <param name="sql">The SQL to execute for this query.</param>
         /// <param name="map">The function to map row types to the return type.</param>
         /// <param name="param">The parameters to use for this query.</param>
-        /// <param name="transaction">The transaction to use for this query.</param>
+        /// <param name="transaction">The transaction to use for this query (default: <see cref="Transaction"/>).</param>
         /// <param name="buffered">Whether to buffer the results in memory.</param>
         /// <param name="splitOn">The field we should split and read the second object from (default: "Id").</param>
-        /// <param name="commandTimeout">Number of seconds before command execution timeout.</param>
+        /// <param name="commandTimeout">Number of seconds before command execution timeout (default: the timeout passed to <see cref="Init"/>).</param>
         /// <returns>An enumerable of <typeparamref name="TReturn"/>.</returns>
         public IEnumerable<TReturn> Query<TFirst, TSecond, TThird, TFourth, TReturn>(string sql, Func<TFirst, TSecond, TThird, TFourth, TReturn> map, dynamic param = null, IDbTransaction transaction = null, bool buffered = true, string splitOn = "Id", int? commandTimeout = null) =>
-            _connection.Query(sql, map, param as object, transaction, buffered, splitOn, commandTimeout);
+            _connection.Query(sql, map, param as object, transaction ?? Transaction, buffered, splitOn, commandTimeout ?? _commandTimeout);
 
         /// <summary>
         /// Perform a multi-mapping query with 5 input types. 
@@ -445,13 +445,13 @@ namespace Dapper
         /// <param name="sql">The SQL to execute for this query.</param>
         /// <param name="map">The function to map row types to the return type.</param>
         /// <param name="param">The parameters to use for this query.</param>
-        /// <param name="transaction">The transaction to use for this query.</param>
+        /// <param name="transaction">The transaction to use for this query (default: <see cref="Transaction"/>).</param>
         /// <param name="buffered">Whether to buffer the results in memory.</param>
         /// <param name="splitOn">The field we should split and read the second object from (default: "Id").</param>
-        /// <param name="commandTimeout">Number of seconds before command execution timeout.</param>
+        /// <param name="commandTimeout">Number of seconds before command execution timeout (default: the timeout passed to <see cref="Init"/>).</param>
         /// <returns>An enumerable of <typeparamref name="TReturn"/>.</returns>
         public IEnumerable<TReturn> Query<TFirst, TSecond, TThird, TFourth, TFifth, TReturn>(string sql, Func<TFirst, TSecond, TThird, TFourth, TFifth, TReturn> map, dynamic param = null, IDbTransaction transaction = null, bool buffered = true, string splitOn = "Id", int? commandTimeout = null) =>
-            _connection.Query(sql, map, param as object, transaction, buffered, splitOn, commandTimeout);
+            _connection.Query(sql, map, param as object, transaction ?? Transaction, buffered, splitOn, commandTimeout ?? _commandTimeout);
 
         /// <summary>
         /// Return a sequence of dynamic objects with properties matching the columns
@@ -461,18 +461,18 @@ namespace Dapper
         /// <param name="buffered">Whether the results should be buffered in memory.</param>
         /// <remarks>Note: each row can be accessed via "dynamic", or by casting to an IDictionary&lt;string,object&gt;</remarks>
         public IEnumerable<dynamic> Query(string sql, dynamic param = null, bool buffered = true) =>
-            _connection.Query(sql, param as object, Transaction, buffered);
+            _connection.Query(sql, param as object, Transaction, buffered, _commandTimeout);
 
         /// <summary>
         /// Execute a command that returns multiple result sets, and access each in turn.
         /// </summary>
         /// <param name="sql">The SQL to execute for this query.</param>
         /// <param name="param">The parameters to use for this query.</param>
-        /// <param name="transaction">The transaction to use for this query.</param>
-        /// <param name="commandTimeout">Number of seconds before command execution timeout.</param>
+        /// <param name="transaction">The transaction to use for this query (default: <see cref="Transaction"/>).</param>
+        /// <param name="commandTimeout">Number of seconds before command execution timeout (default: the timeout passed to <see cref="Init"/>).</param>
         /// <param name="commandType">Is it a stored proc or a batch?</param>
         public SqlMapper.GridReader QueryMultiple(string sql, dynamic param = null, IDbTransaction transaction = null, int? commandTimeout = null, CommandType? commandType = null) =>
-            SqlMapper.QueryMultiple(_connection, sql, param, transaction, commandTimeout, commandType);
+            SqlMapper.QueryMultiple(_connection, sql, param, transaction ?? Transaction, commandTimeout ?? _commandTimeout, commandType);
 
         /// <summary>
         /// Disposes the current database, rolling back current transactions.
@@ -480,7 +480,7 @@ namespace Dapper
         public virtual void Dispose()
         {
             var connection = _connection;
-            if (connection.State != ConnectionState.Closed)
+            if (connection is not null && connection.State != ConnectionState.Closed)
             {
                 _connection = null;
                 Transaction = null;

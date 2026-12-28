@@ -10,6 +10,7 @@ using System.Dynamic;
 using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using Xunit;
 
 #if ENTITY_FRAMEWORK
@@ -29,6 +30,146 @@ namespace Dapper.Tests
 #endif
     public abstract class ParameterTests<TProvider> : TestBase<TProvider> where TProvider : DatabaseProvider
     {
+        [Theory]
+        [InlineData(null, false)]
+        [InlineData(null, true)]
+        [InlineData(DbType.AnsiString, false)]
+        [InlineData(DbType.AnsiString, true)]
+        [InlineData(DbType.String, false)]
+        [InlineData(DbType.String, true)]
+        [InlineData(DbType.Object, false)]
+        [InlineData(DbType.Object, true)]
+        public async Task Issue1787_DbStringListExpandsWithExplicitDbType(DbType? dbType, bool async)
+        {
+            var parameters = new DynamicParameters();
+            parameters.Add("ids", new[]
+            {
+                new DbString { Value = "foo", IsAnsi = true, IsFixedLength = true, Length = 3 },
+                new DbString { Value = "bar", Length = 9 }
+            }, dbType);
+            const string sql = "select count(*) from (values ('foo'), ('bar'), ('baz')) t(id) where id in @ids";
+            int count = async ? await connection.QuerySingleAsync<int>(sql, parameters)
+                : connection.QuerySingle<int>(sql, parameters);
+            Assert.Equal(2, count);
+        }
+
+        [Theory]
+        [InlineData(false, false)]
+        [InlineData(false, true)]
+        [InlineData(true, false)]
+        [InlineData(true, true)]
+        public async Task Issue1787_EmptyAndNullDbStringValues(bool empty, bool async)
+        {
+            var parameters = new DynamicParameters();
+            parameters.Add("ids", empty ? Array.Empty<DbString>() : new[]
+            {
+                new DbString { IsAnsi = true, Value = "foo" },
+                new DbString { IsAnsi = true, Value = null }
+            }, DbType.AnsiString);
+            const string sql = "select count(*) from (values ('foo'), ('bar')) t(id) where id in @ids";
+            int count = async ? await connection.QuerySingleAsync<int>(sql, parameters)
+                : connection.QuerySingle<int>(sql, parameters);
+            Assert.Equal(empty ? 0 : 1, count);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Issue1787_DbStringListPreservesItemMetadata(bool useIterator)
+        {
+            var values = new[]
+            {
+                new DbString { Value = "foo", IsAnsi = true, IsFixedLength = true, Length = 3 },
+                new DbString { Value = "bar", Length = 9 }
+            };
+            var parameters = new DynamicParameters();
+            parameters.Add("ids", useIterator ? values.Select(value => value) : values, DbType.AnsiString);
+            using var command = connection.CreateCommand();
+            command.CommandText = "select 1 where 'foo' in @ids";
+            parameters.AddParameters(command);
+            Assert.Equal(2, command.Parameters.Count);
+            var first = (IDbDataParameter)command.Parameters["ids1"];
+            var second = (IDbDataParameter)command.Parameters["ids2"];
+            Assert.Equal(DbType.AnsiStringFixedLength, first.DbType);
+            Assert.Equal(3, first.Size);
+            Assert.Equal("foo", first.Value);
+            Assert.Equal(DbType.String, second.DbType);
+            Assert.Equal(9, second.Size);
+            Assert.Equal("bar", second.Value);
+            Assert.Contains("(@ids1,@ids2)", command.CommandText);
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData(DbType.AnsiString)]
+        public void Issue1787_RegisteredListHandlerTakesPrecedence(DbType? dbType)
+        {
+            SqlMapper.AddTypeHandler(new DbStringArrayHandler());
+            try
+            {
+                var parameters = new DynamicParameters();
+                parameters.Add("ids", new[] { new DbString { Value = "foo" } }, dbType);
+                Assert.Equal("foo", connection.QuerySingle<string>("select @ids", parameters));
+            }
+            finally
+            {
+                SqlMapper.AddTypeHandler(typeof(DbString[]), null!);
+            }
+        }
+
+        private sealed class DbStringArrayHandler : SqlMapper.TypeHandler<DbString[]>
+        {
+            public override DbString[] Parse(object value) => throw new NotSupportedException();
+            public override void SetValue(IDbDataParameter parameter, DbString[]? value)
+            {
+                parameter.DbType = DbType.AnsiString;
+                parameter.Value = value![0].Value;
+            }
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void TemplateCacheRespectsRemoveUnused(bool firstRemoveUnused)
+        {
+            string sql = $"select @Id /* {nameof(TemplateCacheRespectsRemoveUnused)} {typeof(TProvider).Name} {firstRemoveUnused} */";
+            foreach (bool removeUnused in new[] { firstRemoveUnused, !firstRemoveUnused, firstRemoveUnused })
+            {
+                var parameters = new DynamicParameters(new { Id = 42, Extra = 99 }) { RemoveUnused = removeUnused };
+                using var command = connection.CreateCommand();
+                command.CommandText = sql;
+                command.CommandType = CommandType.Text;
+                parameters.AddParameters(command);
+                Assert.True(command.Parameters.Contains("Id"));
+                Assert.Equal(!removeUnused, command.Parameters.Contains("Extra"));
+                Assert.Equal(removeUnused ? 1 : 2, command.Parameters.Count);
+            }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task TemplateCacheDoesNotReadUnusedGetter(bool async)
+        {
+            string sql = $"select @Id /* {nameof(TemplateCacheDoesNotReadUnusedGetter)} {typeof(TProvider).Name} {async} */";
+            var warmup = new DynamicParameters(new RemoveUnusedTemplate()) { RemoveUnused = false };
+            var filtered = new DynamicParameters(new RemoveUnusedTemplate { ThrowOnExtra = true }) { RemoveUnused = true };
+            foreach (var parameters in new[] { warmup, filtered })
+            {
+                int value = async ? await connection.QuerySingleAsync<int>(sql, parameters)
+                    : connection.QuerySingle<int>(sql, parameters);
+                Assert.Equal(42, value);
+            }
+            Assert.DoesNotContain("Extra", filtered.ParameterNames);
+        }
+
+        private sealed class RemoveUnusedTemplate
+        {
+            public int Id => 42;
+            public bool ThrowOnExtra;
+            public int Extra => ThrowOnExtra ? throw new InvalidOperationException("Unused getter must not run") : 99;
+        }
+
         public class DbDynamicParams : SqlMapper.IDynamicParameters, IEnumerable<IDbDataParameter>
         {
             private readonly List<IDbDataParameter> parameters = new List<IDbDataParameter>();
@@ -51,6 +192,21 @@ namespace Dapper.Tests
             private readonly IDbDataParameter _sqlParameter;
 
             public DbCustomParam(IDbDataParameter sqlParameter)
+            {
+                _sqlParameter = sqlParameter;
+            }
+
+            public void AddParameter(IDbCommand command, string name)
+            {
+                command.Parameters.Add(_sqlParameter);
+            }
+        }
+
+        public readonly struct DbCustomParamStruct : SqlMapper.ICustomQueryParameter
+        {
+            private readonly IDbDataParameter _sqlParameter;
+
+            public DbCustomParamStruct(IDbDataParameter sqlParameter)
             {
                 _sqlParameter = sqlParameter;
             }
@@ -885,8 +1041,141 @@ namespace Dapper.Tests
             Assert.Equal(123, result2.Foo);
             Assert.Equal("abc", result2.Bar);
         }
-        
-        
+
+        [Fact]
+        public void TestCustomParameterValueType()
+        {
+            // Value type (struct) ICustomQueryParameter previously caused a segfault
+            // because the IL emitted Callvirt on an unboxed struct (see #2189)
+            var args = new {
+                foo = new DbCustomParamStruct(Provider.CreateRawParameter("foo", 123)),
+                bar = "abc"
+            };
+            var result = connection.Query("select Foo=@foo, Bar=@bar", args).Single();
+            int foo = result.Foo;
+            string bar = result.Bar;
+            Assert.Equal(123, foo);
+            Assert.Equal("abc", bar);
+        }
+
+        public class CtorOrderedParameters
+        {
+            // properties are declared A, B, C but the constructor takes B, C, A; Dapper adds the
+            // parameters in constructor order (as it does for anonymous types)
+            public CtorOrderedParameters(int b, int c, int a)
+            {
+                B = b;
+                C = c;
+                A = a;
+            }
+
+            public int A { get; }
+            public int B { get; }
+            public int C { get; }
+        }
+
+        [Fact]
+        public void ParametersFollowConstructorOrderWhenPropertiesAreDeclaredInAnotherOrder()
+        {
+            // precondition: reflection reports the declaration order, so the constructor-order sort is needed
+            Assert.Equal(new[] { "A", "B", "C" }, typeof(CtorOrderedParameters).GetProperties().Select(p => p.Name));
+
+            var args = new CtorOrderedParameters(b: 2, c: 3, a: 1);
+            using var command = connection.CreateCommand();
+            command.CommandText = "select @A, @B, @C";
+            new DynamicParameters(args).AddParameters(command);
+
+            var added = command.Parameters.Cast<IDataParameter>().ToArray();
+            Assert.Equal(new[] { "B", "C", "A" }, added.Select(p => p.ParameterName));
+            Assert.Equal(new object[] { 2, 3, 1 }, added.Select(p => p.Value));
+
+            var row = connection.QuerySingle<(int A, int B, int C)>("select @A, @B, @C", args);
+            Assert.Equal((1, 2, 3), row);
+        }
+
+        private sealed class ListItemCustomParam : SqlMapper.ICustomQueryParameter
+        {
+            private readonly int value;
+            public ListItemCustomParam(int value) => this.value = value;
+
+            public IDbCommand? Command { get; private set; }
+            public string? Name { get; private set; }
+
+            public void AddParameter(IDbCommand command, string name)
+            {
+                Command = command;
+                Name = name;
+                var p = command.CreateParameter();
+                p.ParameterName = name;
+                p.DbType = DbType.Int32;
+                p.Value = value;
+                command.Parameters.Add(p);
+            }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void TestCustomParameterListExpansion(bool dynamicParameters)
+        {
+            var ids = new List<ListItemCustomParam> { new ListItemCustomParam(1), new ListItemCustomParam(3) };
+            object args;
+            if (dynamicParameters)
+            {
+                var p = new DynamicParameters();
+                p.Add("ids", ids);
+                args = p;
+            }
+            else
+            {
+                args = new { ids };
+            }
+
+            var rows = connection.Query<int>("select x from (values (1),(2),(3)) t(x) where x in @ids order by x", args).AsList();
+
+            Assert.Equal(new[] { 1, 3 }, rows);
+            Assert.Equal("ids1", ids[0].Name);
+            Assert.Equal("ids2", ids[1].Name);
+        }
+
+        [Fact]
+        public void TestCustomParameterListExpansionIsNotPadded()
+        {
+            bool oldVal = SqlMapper.Settings.PadListExpansions;
+            try
+            {
+                SqlMapper.Settings.PadListExpansions = true;
+                var ids = Enumerable.Range(1, 7).Select(i => new ListItemCustomParam(i)).ToArray();
+
+                var count = connection.ExecuteScalar<int>("select count(1) from (values (1),(2),(3),(4),(5),(6),(7),(8)) t(x) where x in @ids", new { ids });
+
+                Assert.Equal(7, count);
+                var command = ids[0].Command;
+                Assert.NotNull(command);
+                // Dapper clears the parameters after execution, so check the expanded SQL; 7 values would otherwise pad to 10
+                Assert.Contains("@ids7", command!.CommandText);
+                Assert.DoesNotContain("@ids8", command.CommandText);
+            }
+            finally
+            {
+                SqlMapper.Settings.PadListExpansions = oldVal;
+            }
+        }
+
+        [Fact]
+        public void TestDbStringListExpansion()
+        {
+            var ids = new[]
+            {
+                new DbString { Value = "foo", IsAnsi = true, Length = 3 },
+                new DbString { Value = "baz", Length = 10 }
+            };
+
+            var rows = connection.Query<string>("select x from (values ('foo'),('bar'),('baz')) t(x) where x in @ids order by x", new { ids }).AsList();
+
+            Assert.Equal(new[] { "baz", "foo" }, rows);
+        }
+
         [Fact]
         public void TestDynamicParamNullSupport()
         {
@@ -896,6 +1185,55 @@ namespace Dapper.Tests
             connection.Execute("select @b = null", p);
 
             Assert.Null(p.Get<int?>("@b"));
+        }
+
+        [Fact]
+        public void AddParameters_Command_AppliesBagAndLiterals()
+        {
+            // the identity-free overload: external tooling (e.g. build-time code generators)
+            // can apply a bag using the command's own text for query-specific handling
+            using var connection = GetClosedConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = "select @a + {=b}";
+
+            var args = new DynamicParameters();
+            args.Add("a", 1);
+            args.Add("b", 2);
+            args.AddParameters(command);
+
+            Assert.Equal("select @a + 2", command.CommandText); // literal replaced
+            // (note the literal member is still attached as a parameter too - unused, but
+            // that matches what the bag does under vanilla execution)
+            var p = Assert.IsAssignableFrom<IDbDataParameter>(command.Parameters[0]);
+            Assert.Equal("a", p.ParameterName);
+            Assert.Equal(1, p.Value);
+            Assert.Equal(2, command.Parameters.Count);
+        }
+
+        [Fact]
+        public void AddParameters_Command_DispatchesViaInterface()
+        {
+            // a subclass that hides AddParameters and re-implements IDynamicParameters
+            // (the DynamicParameterWithIntTVP pattern) must still get its version called
+            using var connection = GetClosedConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = "select @a";
+
+            var args = new HidingBag();
+            args.Add("a", 1);
+            args.AddParameters(command);
+
+            Assert.True(args.CustomRan);
+        }
+
+        private class HidingBag : DynamicParameters, SqlMapper.IDynamicParameters
+        {
+            public bool CustomRan { get; private set; }
+            public new void AddParameters(IDbCommand command, SqlMapper.Identity identity)
+            {
+                base.AddParameters(command, identity);
+                CustomRan = true;
+            }
         }
 
         [Fact]
@@ -1085,6 +1423,51 @@ SET @AddressPersonId = @PersonId", p);
             Assert.Equal(1, bob.NumberOfLegs);
             Assert.Equal("bobs burgers", bob.Address.Name);
             Assert.Equal(2, bob.Address.PersonId);
+        }
+
+        [Fact]
+        public void TestSupportForDynamicParametersOutputExpressions_NoTemplate()
+        {
+            // Output() used to be ignored unless the DynamicParameters had a template
+            var bob = new Person { Name = "bob", PersonId = 1, Address = new Address { PersonId = 2 } };
+
+            var p = new DynamicParameters();
+            p.Output(bob, b => b.PersonId);
+            p.Output(bob, b => b.Occupation);
+            p.Output(bob, b => b.Address!.Name);
+
+            connection.Execute(@"
+SET @Occupation = 'grillmaster'
+SET @PersonId = @PersonId + 1
+SET @AddressName = 'bobs burgers'", p);
+
+            Assert.Equal("grillmaster", bob.Occupation);
+            Assert.Equal(2, bob.PersonId);
+            Assert.Equal("bobs burgers", bob.Address.Name);
+
+            // and again, re-using the same parameters
+            connection.Execute("SET @Occupation = 'chef'", p);
+            Assert.Equal("chef", bob.Occupation);
+        }
+
+        [Fact]
+        public void TestSupportForDynamicParametersOutputExpressions_NoTemplate_ExplicitAdd()
+        {
+            // a parameter added explicitly (not via a template) can also be the Output() target
+            var bob = new Person { Name = "bob", PersonId = 1 };
+
+            var p = new DynamicParameters();
+            p.Add("PersonId", 41);
+            p.Output(bob, b => b.PersonId);
+            p.Output(bob, b => b.Occupation);
+
+            connection.Execute(@"
+SET @Occupation = 'grillmaster'
+SET @PersonId = @PersonId + 1", p);
+
+            Assert.Equal("grillmaster", bob.Occupation);
+            Assert.Equal(42, bob.PersonId);
+            Assert.Equal(42, p.Get<int>("PersonId"));
         }
 
         [Fact]
@@ -1305,6 +1688,27 @@ SELECT value FROM @table WHERE value IN @myIds";
             };
 
             connection.Query("SELECT @param1", parameters);
+        }
+
+        private sealed class ParametersWithNonPublicGetters
+        {
+            public int Id { get; } = 42;
+            public int PrivateGetter { private get; set; }
+            public int SetOnly { set { } }
+        }
+
+        [Fact]
+        public void AddParameters_Command_IgnoresPropertiesWithoutPublicGetters()
+        {
+            using var connection = GetClosedConnection();
+            using var command = connection.CreateCommand();
+            command.CommandType = CommandType.StoredProcedure;
+            command.CommandText = "TestProcedure";
+
+            new DynamicParameters(new ParametersWithNonPublicGetters()).AddParameters(command);
+
+            Assert.Single(command.Parameters);
+            Assert.Equal(42, command.Parameters["Id"].Value);
         }
 
         [Fact]

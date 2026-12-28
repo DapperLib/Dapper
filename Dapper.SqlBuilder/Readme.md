@@ -1,15 +1,13 @@
 Dapper.SqlBuilder - a simple sql formatter for .Net
 ========================================
-[![Build status](https://ci.appveyor.com/api/projects/status/1w448i6nfxd14w75?svg=true)](https://ci.appveyor.com/project/StackExchange/dapper-SqlBuilder)
+[![Build](https://github.com/DapperLib/Dapper/actions/workflows/main.yml/badge.svg)](https://github.com/DapperLib/Dapper/actions/workflows/main.yml)
 
 Packages
 --------
 
-MyGet Pre-release feed: https://www.myget.org/gallery/dapper
-
-| Package                                                      | NuGet Stable                                                 | NuGet Pre-release                                            | Downloads                                                    | MyGet                                                        |
-| ------------------------------------------------------------ | ------------------------------------------------------------ | ------------------------------------------------------------ | ------------------------------------------------------------ | ------------------------------------------------------------ |
-| [Dapper.SqlBuilder](https://www.nuget.org/packages/Dapper.SqlBuilder/) | [![Dapper.SqlBuilder](https://img.shields.io/nuget/v/Dapper.SqlBuilder.svg)](https://www.nuget.org/packages/Dapper.SqlBuilder/) | [![Dapper.SqlBuilder](https://img.shields.io/nuget/vpre/Dapper.SqlBuilder.svg)](https://www.nuget.org/packages/Dapper.SqlBuilder/) | [![Dapper.SqlBuilder](https://img.shields.io/nuget/dt/Dapper.SqlBuilder.svg)](https://www.nuget.org/packages/Dapper.SqlBuilder/) | [![Dapper.SqlBuilder MyGet](https://img.shields.io/myget/dapper/vpre/Dapper.SqlBuilder.svg)](https://www.myget.org/feed/dapper/package/nuget/Dapper.SqlBuilder) |
+| Package                                                      | NuGet Stable                                                 | NuGet Pre-release                                            | Downloads                                                    |
+| ------------------------------------------------------------ | ------------------------------------------------------------ | ------------------------------------------------------------ | ------------------------------------------------------------ |
+| [Dapper.SqlBuilder](https://www.nuget.org/packages/Dapper.SqlBuilder/) | [![Dapper.SqlBuilder](https://img.shields.io/nuget/v/Dapper.SqlBuilder.svg)](https://www.nuget.org/packages/Dapper.SqlBuilder/) | [![Dapper.SqlBuilder](https://img.shields.io/nuget/vpre/Dapper.SqlBuilder.svg)](https://www.nuget.org/packages/Dapper.SqlBuilder/) | [![Dapper.SqlBuilder](https://img.shields.io/nuget/dt/Dapper.SqlBuilder.svg)](https://www.nuget.org/packages/Dapper.SqlBuilder/) |
 
 Features
 --------
@@ -87,10 +85,11 @@ Limitations and caveats
 
 ### Combining the Where and OrWhere methods
 
-The OrWhere method currently groups all `and` and `or` clauses by type,
-then join the groups with `and` or `or` depending on the first call.
-This may result in possibly unexpected outcomes.
-See also [issue 647](https://github.com/DapperLib/Dapper/issues/647).
+`Where` clauses are joined with `AND`. All `OrWhere` clauses form a single
+parenthesized group joined internally with `OR`. That group is joined to the
+`Where` clauses with `AND`, regardless of which method is called first.
+Previously, calling `OrWhere` first also changed the outer joiner to `OR`
+([issue 647](https://github.com/DapperLib/Dapper/issues/647)).
 
 #### Example Where first
 
@@ -124,5 +123,5 @@ sql.Where("a = @a2");
 
 SqlBuilder will generate sql
 ```sql
-a = @a1 OR a = @a2 OR ( b = @b1 OR b = @b2 )
+a = @a1 AND a = @a2 AND ( b = @b1 OR b = @b2 )
 ```
