@@ -1233,6 +1233,220 @@ namespace Dapper.Tests
         }
 
         [Fact]
+        public void ParameterSnapshot_PreservesSizes()
+        {
+            var p = new DynamicParameters();
+            p.Add("Text", "abc");
+            p.Add("Zero", size: 0);
+            p.Add("Short", null, DbType.String, ParameterDirection.Output, 8);
+            p.Add("Long", null, DbType.String, ParameterDirection.Output, 64);
+            p.Add("Max", size: -1);
+
+            var entries = p.GetParameterSnapshots().ToDictionary(x => x.Name);
+            Assert.Null(entries["Text"].DbType);
+            Assert.Null(entries["Text"].Size);
+            Assert.Equal(0, entries["Zero"].Size);
+            Assert.Equal(8, entries["Short"].Size);
+            Assert.Equal(64, entries["Long"].Size);
+            Assert.Equal(-1, entries["Max"].Size);
+            Assert.Null(entries["Short"].Precision);
+            Assert.Null(entries["Short"].Scale);
+        }
+
+        [Fact]
+        public void ParameterSnapshot_PreservesTypeAndNumericSettings()
+        {
+            var p = new DynamicParameters();
+            p.Add("Amount", 12.34m, DbType.Decimal, precision: 18, scale: 2);
+
+            var amount = Assert.Single(p.GetParameterSnapshots());
+            Assert.Equal(DbType.Decimal, amount.DbType);
+            Assert.Equal((byte)18, amount.Precision);
+            Assert.Equal((byte)2, amount.Scale);
+        }
+
+        [Fact]
+        public void ParameterSnapshot_PreservesNamesAndDirections()
+        {
+            var p = new DynamicParameters();
+            p.Add("@Code", "old");
+            p.Add("Code", "new");
+            p.Add(":Out", direction: ParameterDirection.Output);
+            p.Add("?Both", direction: ParameterDirection.InputOutput);
+            p.Add("Result", direction: ParameterDirection.ReturnValue);
+
+            var entries = p.GetParameterSnapshots().ToDictionary(x => x.Name);
+            Assert.Equal(4, entries.Count);
+            Assert.Equal("new", entries["Code"].Value);
+            Assert.Equal(ParameterDirection.Input, entries["Code"].Direction);
+            Assert.Equal(ParameterDirection.Output, entries["Out"].Direction);
+            Assert.Equal(ParameterDirection.InputOutput, entries["Both"].Direction);
+            Assert.Equal(ParameterDirection.ReturnValue, entries["Result"].Direction);
+        }
+
+        [Fact]
+        public void ParameterSnapshot_DistinguishesNullAndDbNull()
+        {
+            var p = new DynamicParameters();
+            Assert.Empty(p.GetParameterSnapshots());
+            p.Add("MissingValue", null);
+            p.Add("DatabaseNull", DBNull.Value);
+
+            var entries = p.GetParameterSnapshots().ToDictionary(x => x.Name);
+            Assert.Equal(2, entries.Count);
+            Assert.Null(entries["MissingValue"].Value);
+            Assert.Same(DBNull.Value, entries["DatabaseNull"].Value);
+        }
+
+        [Fact]
+        public void ParameterSnapshot_KeepsStoredInputAfterOutputWrite()
+        {
+            using var cnn = GetClosedConnection();
+            using var cmd = cnn.CreateCommand();
+            cmd.CommandText = "SaveUser";
+            cmd.CommandType = CommandType.StoredProcedure;
+            var p = new DynamicParameters();
+            p.Add("Code", "initial", DbType.String, ParameterDirection.InputOutput, 64);
+            var before = p.GetParameterSnapshots();
+
+            p.AddParameters(cmd);
+            cmd.Parameters["Code"].Value = "returned";
+
+            Assert.Equal("initial", Assert.Single(before).Value);
+            Assert.Equal("initial", Assert.Single(p.GetParameterSnapshots()).Value);
+            Assert.Equal("returned", p.Get<string>("Code"));
+        }
+
+        [Fact]
+        public void ParameterSnapshot_FreezesEntriesButSharesValues()
+        {
+            var ids = new List<int> { 1 };
+            var p = new DynamicParameters();
+            p.Add("Ids", ids);
+            var before = p.GetParameterSnapshots();
+
+            p.Add("Ids", new[] { 2 });
+            p.Add("Extra", 3);
+            ids.Add(4);
+
+            var entry = Assert.Single(before);
+            Assert.Equal("Ids", entry.Name);
+            Assert.Same(ids, entry.Value);
+            Assert.Equal(new[] { 1, 4 }, Assert.IsType<List<int>>(entry.Value));
+            if (before is IList<DynamicParameters.ParameterSnapshot> list)
+            {
+                Assert.Throws<NotSupportedException>(() => { list[0] = entry; });
+            }
+        }
+
+        [Fact]
+        public void ParameterSnapshot_ExplicitList()
+        {
+            var ids = new[] { 1, 3, 5 };
+            var p = new DynamicParameters(new { UserId = 42, Unused = 9 });
+            p.Add("Ids", ids);
+            var before = p.GetParameterSnapshots();
+            Assert.Equal("Ids", Assert.Single(before).Name);
+            Assert.Same(ids, Assert.Single(before).Value);
+
+            BindSnapshotList(p);
+
+            var entries = p.GetParameterSnapshots().ToDictionary(x => x.Name);
+            Assert.Equal(2, entries.Count);
+            Assert.Equal(42, entries["UserId"].Value);
+            Assert.Same(ids, entries["Ids"].Value);
+            Assert.Equal(p.ParameterNames.OrderBy(x => x), entries.Keys.OrderBy(x => x));
+            Assert.Equal("Ids", Assert.Single(before).Name);
+            Assert.Same(ids, Assert.Single(before).Value);
+        }
+
+        [Fact]
+        public void ParameterSnapshot_TemplateList()
+        {
+            var ids = new[] { 1, 3, 5 };
+            var p = new DynamicParameters(new { UserId = 42, Unused = 9, Ids = ids });
+            var before = p.GetParameterSnapshots();
+            Assert.Empty(before);
+
+            BindSnapshotList(p);
+
+            var entries = p.GetParameterSnapshots().ToDictionary(x => x.Name);
+            Assert.Equal(4, entries.Count);
+            Assert.Equal(42, entries["UserId"].Value);
+            Assert.Equal(1, entries["Ids1"].Value);
+            Assert.Equal(3, entries["Ids2"].Value);
+            Assert.Equal(5, entries["Ids3"].Value);
+            Assert.Equal(p.ParameterNames.OrderBy(x => x), entries.Keys.OrderBy(x => x));
+            Assert.Empty(before);
+        }
+
+        private void BindSnapshotList(DynamicParameters p)
+        {
+            using var cnn = GetClosedConnection();
+            using var cmd = cnn.CreateCommand();
+            cmd.CommandText = "select @UserId where 1 in @Ids";
+            p.AddParameters(cmd);
+
+            Assert.Equal(4, cmd.Parameters.Count);
+            Assert.Contains("@UserId", cmd.CommandText);
+            Assert.Contains("@Ids1", cmd.CommandText);
+            Assert.Contains("@Ids2", cmd.CommandText);
+            Assert.Contains("@Ids3", cmd.CommandText);
+            Assert.Equal(42, cmd.Parameters["UserId"].Value);
+            Assert.Equal(1, cmd.Parameters["Ids1"].Value);
+            Assert.Equal(3, cmd.Parameters["Ids2"].Value);
+            Assert.Equal(5, cmd.Parameters["Ids3"].Value);
+        }
+
+        [Fact]
+        public void ParameterSnapshot_LeavesTemplatesOutputsAndValuesUntouched()
+        {
+            var template = new SnapshotTemplate();
+            var p = new DynamicParameters(template);
+            p.Output(template, t => t.Code);
+            p.Add("Ids", new ThrowingEnumerable());
+            p.Add("Custom", template);
+
+            SqlMapper.AddTypeHandler(new SnapshotHandler());
+            try
+            {
+                var entries = p.GetParameterSnapshots().ToDictionary(x => x.Name);
+                Assert.Equal(2, entries.Count);
+                Assert.Same(template, entries["Custom"].Value);
+                Assert.IsType<ThrowingEnumerable>(entries["Ids"].Value);
+                Assert.DoesNotContain("Code", p.ParameterNames);
+                Assert.Equal(0, template.Reads);
+                Assert.Equal(0, template.Writes);
+            }
+            finally
+            {
+                SqlMapper.AddTypeHandler(typeof(SnapshotTemplate), null!);
+            }
+        }
+
+        private sealed class SnapshotTemplate
+        {
+            public int Reads, Writes;
+            public int Code
+            {
+                get => ++Reads;
+                set => ++Writes;
+            }
+        }
+
+        private sealed class ThrowingEnumerable : IEnumerable<int>
+        {
+            public IEnumerator<int> GetEnumerator() => throw new InvalidOperationException();
+            IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+        }
+
+        private sealed class SnapshotHandler : SqlMapper.TypeHandler<SnapshotTemplate>
+        {
+            public override SnapshotTemplate Parse(object value) => throw new InvalidOperationException();
+            public override void SetValue(IDbDataParameter parameter, SnapshotTemplate? value) => throw new InvalidOperationException();
+        }
+
+        [Fact]
         public void AddParameters_Command_AppliesBagAndLiterals()
         {
             // the identity-free overload: external tooling (e.g. build-time code generators)

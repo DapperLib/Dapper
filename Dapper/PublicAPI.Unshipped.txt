@@ -4,3 +4,12 @@ static Dapper.SqlMapper.Settings.PreferTypeHandlersForEnums.set -> void
 Dapper.DynamicParameters.AddParameters(System.Data.IDbCommand! command) -> void
 static Dapper.SqlMapper.QueryAsync<TReturn>(this System.Data.IDbConnection! cnn, Dapper.CommandDefinition command, System.Type![]! types, System.Func<object![]!, TReturn>! map, string! splitOn = "Id") -> System.Threading.Tasks.Task<System.Collections.Generic.IEnumerable<TReturn>!>!
 virtual Dapper.SqlMapper.TypeHandler<T>.SetNullValue(System.Data.IDbDataParameter! parameter) -> void
+Dapper.DynamicParameters.GetParameterSnapshots() -> System.Collections.Generic.IReadOnlyList<Dapper.DynamicParameters.ParameterSnapshot!>!
+Dapper.DynamicParameters.ParameterSnapshot
+Dapper.DynamicParameters.ParameterSnapshot.DbType.get -> System.Data.DbType?
+Dapper.DynamicParameters.ParameterSnapshot.Direction.get -> System.Data.ParameterDirection
+Dapper.DynamicParameters.ParameterSnapshot.Name.get -> string!
+Dapper.DynamicParameters.ParameterSnapshot.Precision.get -> byte?
+Dapper.DynamicParameters.ParameterSnapshot.Scale.get -> byte?
+Dapper.DynamicParameters.ParameterSnapshot.Size.get -> int?
+Dapper.DynamicParameters.ParameterSnapshot.Value.get -> object?
