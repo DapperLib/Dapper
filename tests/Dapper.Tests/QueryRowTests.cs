@@ -1,26 +1,65 @@
 ﻿using System;
 using System.Data;
+using System.Linq;
 using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace Dapper.Tests;
 
+[Collection(NonParallelDefinition.Name)]
 public class QueryRowTests
 {
-    [Theory]
-    [InlineData(0)]
-    [InlineData(2)]
-    public void QuerySingle_ErrorPathDoesNotExplicitlyCancelCommand(int rowCount)
+    [Fact]
+    public void SetDefaults_RestoresCancellationOnQueryRowFailure()
     {
-        using var connection = new TrackingConnection();
-        string sql = rowCount == 0 ? "select 1 where 0 = 1" : "select 1 union all select 2";
+        var oldSetting = SqlMapper.Settings.SkipCommandCancellationOnQueryRowFailure;
+        try
+        {
+            SqlMapper.Settings.SkipCommandCancellationOnQueryRowFailure = true;
+            SqlMapper.Settings.SetDefaults();
+            Assert.False(SqlMapper.Settings.SkipCommandCancellationOnQueryRowFailure);
+        }
+        finally
+        {
+            SqlMapper.Settings.SkipCommandCancellationOnQueryRowFailure = oldSetting;
+        }
+    }
 
-        Assert.Throws<InvalidOperationException>(() => connection.QuerySingle<int>(sql));
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    [InlineData(2, true)]
+    public void QuerySingle_CancelsOnlyOnFailureUnlessOptedOut(int rowCount, bool skipCancellation)
+    {
+        var oldSetting = SqlMapper.Settings.SkipCommandCancellationOnQueryRowFailure;
+        try
+        {
+            SqlMapper.Settings.SkipCommandCancellationOnQueryRowFailure = skipCancellation;
+            using var connection = new TrackingConnection();
+            if (rowCount == 1)
+            {
+                Assert.Equal(1, connection.QuerySingle<int>("select 1"));
+            }
+            else
+            {
+                string sql = rowCount == 0 ? "select 1 where 0 = 1" : "select 1 union all select 2";
+                var expected = Assert.Throws<InvalidOperationException>(() => Enumerable.Range(1, rowCount).Single());
+                var actual = Assert.Throws<InvalidOperationException>(() => connection.QuerySingle<int>(sql));
+                Assert.Equal(expected.Message, actual.Message);
+            }
 
-        var command = Assert.IsType<TrackingCommand>(connection.LastCommand);
-        Assert.False(command.CancelCalled);
-        Assert.True(command.IsDisposed);
-        Assert.True(command.LastReader?.IsClosed);
+            var command = Assert.IsType<TrackingCommand>(connection.LastCommand);
+            Assert.Equal(rowCount != 1 && !skipCancellation, command.CancelCalled);
+            Assert.True(command.IsDisposed);
+            Assert.True(command.LastReader?.IsClosed);
+        }
+        finally
+        {
+            SqlMapper.Settings.SkipCommandCancellationOnQueryRowFailure = oldSetting;
+        }
     }
 
     private sealed class TrackingConnection : IDbConnection

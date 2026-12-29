@@ -1340,8 +1340,11 @@ namespace Dapper
             {
                 if (reader is not null)
                 {
-                    // Let the provider perform its own cleanup; explicit cancellation can surface
-                    // provider-specific errors.
+                    if (!Settings.SkipCommandCancellationOnQueryRowFailure && !reader.IsClosed)
+                    {
+                        try { cmd?.Cancel(); }
+                        catch { /* don't spoil any existing exception */ }
+                    }
                     reader.Dispose();
                 }
                 if (wasClosed) cnn.Close();

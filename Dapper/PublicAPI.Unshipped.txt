@@ -1,3 +1,5 @@
 ﻿#nullable enable
+static Dapper.SqlMapper.Settings.SkipCommandCancellationOnQueryRowFailure.get -> bool
+static Dapper.SqlMapper.Settings.SkipCommandCancellationOnQueryRowFailure.set -> void
 static Dapper.SqlMapper.Settings.PreferTypeHandlersForEnums.get -> bool
 static Dapper.SqlMapper.Settings.PreferTypeHandlersForEnums.set -> void
