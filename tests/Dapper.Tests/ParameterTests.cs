@@ -1188,6 +1188,51 @@ namespace Dapper.Tests
         }
 
         [Fact]
+        public void ParameterInspection_DistinguishesOmittedNullAndTrue()
+        {
+            var omitted = new DynamicParameters();
+            Assert.DoesNotContain("Enabled", omitted.ParameterNames);
+
+            var presentNull = new DynamicParameters();
+            presentNull.Add("@Enabled", null, DbType.Boolean);
+            Assert.Contains("Enabled", presentNull.ParameterNames);
+            Assert.Null(presentNull.Get<bool?>("Enabled"));
+
+            var enabled = new DynamicParameters();
+            enabled.Add("@Enabled", true);
+            Assert.Contains("Enabled", enabled.ParameterNames);
+            Assert.True(enabled.Get<bool?>("Enabled"));
+        }
+
+        [Fact]
+        public void ParameterInspection_DistinguishesNullInputAndOutput()
+        {
+            using var cnn = GetClosedConnection();
+            using var cmd = cnn.CreateCommand();
+            cmd.CommandText = "SaveUser";
+            cmd.CommandType = CommandType.StoredProcedure;
+
+            var p = new DynamicParameters();
+            p.Add("@UserId", 42, DbType.Int32);
+            p.Add("Note", null, DbType.String, ParameterDirection.Input, size: 200);
+            p.Add("Receipt", null, DbType.String, ParameterDirection.Output, size: 64);
+            p.AddParameters(cmd);
+
+            var note = cmd.Parameters["Note"];
+            var receipt = cmd.Parameters["Receipt"];
+            Assert.Equal(ParameterDirection.Input, note.Direction);
+            Assert.Equal(DbType.String, note.DbType);
+            Assert.Equal(200, note.Size);
+            Assert.Equal(ParameterDirection.Output, receipt.Direction);
+            Assert.Equal(DbType.String, receipt.DbType);
+            Assert.Equal(64, receipt.Size);
+            Assert.Equal(ConnectionState.Closed, cnn.State);
+
+            receipt.Value = "R-42";
+            Assert.Equal("R-42", p.Get<string>("Receipt"));
+        }
+
+        [Fact]
         public void AddParameters_Command_AppliesBagAndLiterals()
         {
             // the identity-free overload: external tooling (e.g. build-time code generators)
