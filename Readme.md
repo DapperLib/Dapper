@@ -395,6 +395,61 @@ int b = p.Get<int>("@b");
 int c = p.Get<int>("@c");
 ```
 
+### Inspect parameters without executing SQL
+
+Before binding, `ParameterNames` lists the names already stored in the bag, including output parameters. An omitted parameter lets a stored procedure use its default. An explicit null sends SQL `NULL`.
+
+```csharp
+var p = new DynamicParameters();
+p.Add("@UserId", 42, DbType.Int32);
+p.Add("Note", null, DbType.String, ParameterDirection.Input, size: 200);
+p.Add("Receipt", null, DbType.String, ParameterDirection.Output, size: 64);
+
+bool supplied = p.ParameterNames.Contains("Note"); // true
+string? note = p.Get<string?>("Note");            // null
+```
+
+To check the settings you supplied without creating a command, call `GetParameterSnapshots()` before binding.
+
+```csharp
+var stored = p.GetParameterSnapshots().Single(x => x.Name == "Receipt");
+// stored.Value == null
+// stored.Direction == ParameterDirection.Output
+// stored.Size == 64
+```
+
+| What do you need? | Where to look |
+| --- | --- |
+| Explicit inputs before binding | `p.ParameterNames` and `p.Get<T>(name)` |
+| Stored values and settings at the time of capture | `p.GetParameterSnapshots()` |
+| Effective types, sizes and expanded lists after binding | `cmd.Parameters` |
+| Output values after the reader closes | `p.Get<T>(name)` |
+
+A snapshot includes one entry per name in `ParameterNames`. For explicit entries, `Direction` defaults to `Input`. Omitted `DbType` and `Size` stay null before binding. The provider can choose a different size when binding. Later changes to the bag leave the captured entries intact. Mutable values such as arrays remain shared.
+
+Capturing skips deferred template properties. After binding, a new capture includes the entries Dapper added from the template. For example, a template list can appear as `Ids1`, `Ids2` and `Ids3`, while an explicit `Add("Ids", ids)` keeps a single list entry.
+
+If you change a template property and bind the same bag again, a new snapshot can still show the value from the first binding. Check `cmd.Parameters` for the values sent to the current command.
+
+Both `Note` and `Receipt` start out null. To check how the provider will send or receive them, bind the parameters to a fresh command. This example uses Microsoft.Data.SqlClient and leaves the connection closed.
+
+```csharp
+using var cnn = new Microsoft.Data.SqlClient.SqlConnection();
+using var cmd = cnn.CreateCommand();
+cmd.CommandText = "SaveUser";
+cmd.CommandType = CommandType.StoredProcedure;
+p.AddParameters(cmd);
+
+var receipt = cmd.Parameters["Receipt"];
+// receipt.Direction == ParameterDirection.Output
+// receipt.DbType == DbType.String
+// receipt.Size == 64
+```
+
+Binding can rewrite the command text, evaluate template properties, and attach provider parameters to `p`. For an independent check, build a fresh bag from the inputs. `new DynamicParameters(p)` can share entries with `p`.
+
+After execution, read the output with `p.Get<string>("Receipt")`. Providers can defer output values until the reader closes. Finish enumerating an unbuffered query or dispose the `GridReader` returned by `QueryMultiple` first.
+
 Ansi Strings and varchar
 ---------------------
 Dapper supports varchar params, if you are executing a where clause on a varchar column using a param be sure to pass it in this way:

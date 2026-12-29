@@ -337,6 +337,28 @@ namespace Dapper
         public IEnumerable<string> ParameterNames => parameters.Select(p => p.Key);
 
         /// <summary>
+        /// Captures the parameters currently listed by <see cref="ParameterNames"/> without binding a command.
+        /// </summary>
+        /// <remarks>
+        /// Deferred template properties appear only after binding adds them to the bag.
+        /// Each snapshot holds the stored value reference. For completed outputs, use <see cref="Get{T}(string)"/>.
+        /// </remarks>
+        public IReadOnlyList<ParameterSnapshot> GetParameterSnapshots()
+        {
+            if (parameters.Count == 0) return Array.Empty<ParameterSnapshot>();
+
+            var entries = new ParameterSnapshot[parameters.Count];
+            int index = 0;
+            foreach (var pair in parameters)
+            {
+                var info = pair.Value;
+                entries[index++] = new ParameterSnapshot(pair.Key, info.Value, info.ParameterDirection,
+                    info.DbType, info.Size);
+            }
+            return Array.AsReadOnly(entries);
+        }
+
+        /// <summary>
         /// Get the value of a parameter
         /// </summary>
         /// <typeparam name="T"></typeparam>
