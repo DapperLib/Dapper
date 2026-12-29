@@ -206,6 +206,60 @@ public class TypeMappingRegressionTests
         Assert.Equal(guid, ParseSingleColumn<NullableGuidRow>(typeof(object), guid).X);
     }
 
+    private class IntRow { public int X { get; set; } }
+    private class ShortRow { public short X { get; set; } }
+    private class SByteRow { public sbyte X { get; set; } }
+    private class NullableLongRow { public long? X { get; set; } }
+    private class FloatRow { public float X { get; set; } }
+    private class DoubleRow { public double X { get; set; } }
+    private enum LongEnum : long { Big = 3_000_000_000 }
+    private class LongEnumRow { public LongEnum X { get; set; } }
+
+    [Fact] // #753: the value must be zero-extended, not sign-extended
+    public void UInt32Column_AboveInt32MaxValue_KeepsItsValue()
+    {
+        const uint value = 3_000_000_000;
+        Assert.Equal(3_000_000_000L, ParseSingleColumn<LongRow>(typeof(uint), value).X);
+        Assert.Equal(3_000_000_000L, ParseSingleColumn<NullableLongRow>(typeof(uint), value).X);
+        Assert.Equal(LongEnum.Big, ParseSingleColumn<LongEnumRow>(typeof(uint), value).X);
+        Assert.Equal(3_000_000_000d, ParseSingleColumn<DoubleRow>(typeof(uint), value).X);
+        Assert.Equal(3_000_000_000f, ParseSingleColumn<FloatRow>(typeof(uint), value).X);
+    }
+
+    [Fact]
+    public void UInt64Column_AboveInt64MaxValue_KeepsItsValueAsFloatingPoint()
+    {
+        const ulong value = 10_000_000_000_000_000_000;
+        Assert.Equal(1e19d, ParseSingleColumn<DoubleRow>(typeof(ulong), value).X);
+        Assert.Equal(1e19f, ParseSingleColumn<FloatRow>(typeof(ulong), value).X);
+    }
+
+    [Fact] // same outcome as the scalar path (Query<int> etc), which uses Convert.ChangeType
+    public void UnsignedColumn_OutOfRangeForSignedMember_Overflows()
+    {
+        AssertOverflows<IntRow>(3_000_000_000u);
+        AssertOverflows<ShortRow>(uint.MaxValue);
+        AssertOverflows<SByteRow>(uint.MaxValue);
+        AssertOverflows<LongRow>(ulong.MaxValue);
+        AssertOverflows<IntRow>(ulong.MaxValue);
+
+        static void AssertOverflows<TRow>(object value)
+        {
+            var ex = Assert.ThrowsAny<Exception>(() => ParseSingleColumn<TRow>(value.GetType(), value));
+            Assert.IsType<OverflowException>(ex.GetBaseException());
+        }
+    }
+
+    [Fact]
+    public void UnsignedColumn_InRangeForSignedMember()
+    {
+        Assert.Equal(int.MaxValue, ParseSingleColumn<IntRow>(typeof(uint), (uint)int.MaxValue).X);
+        Assert.Equal(long.MaxValue, ParseSingleColumn<LongRow>(typeof(ulong), (ulong)long.MaxValue).X);
+        Assert.Equal(short.MaxValue, ParseSingleColumn<ShortRow>(typeof(ushort), (ushort)short.MaxValue).X);
+        Assert.Equal(200, ParseSingleColumn<IntRow>(typeof(byte), (byte)200).X);
+        Assert.True(ParseSingleColumn<BoolRow>(typeof(uint), 3_000_000_000u).X);
+    }
+
 #if NET6_0_OR_GREATER
     private class DateOnlyRow { public DateOnly X { get; set; } }
     private class NullableTimeOnlyRow { public TimeOnly? X { get; set; } }

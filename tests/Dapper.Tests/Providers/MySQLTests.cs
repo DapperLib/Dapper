@@ -196,6 +196,29 @@ CREATE TEMPORARY TABLE IF NOT EXISTS `bar` (
             }
         }
 
+        [FactMySql] // #753
+        public void Issue753_UnsignedIntColumnIntoSignedLong()
+        {
+            using var conn = Provider.GetMySqlConnection();
+            conn.Execute("create temporary table Issue753 (Address int unsigned not null, Total bigint unsigned not null)");
+            conn.Execute("insert Issue753 (Address, Total) values (2637637568, 10000000000000000000)");
+
+            const string sql = "select Address, Address as AddressAsDouble, Total from Issue753";
+            Assert.Equal(2637637568L, conn.QuerySingle<long>(sql)); // scalar path
+
+            var row = conn.QuerySingle<Issue753Row>(sql);
+            Assert.Equal(2637637568L, row.Address);
+            Assert.Equal(2637637568d, row.AddressAsDouble);
+            Assert.Equal(1e19d, row.Total);
+        }
+
+        private class Issue753Row
+        {
+            public long Address { get; set; }
+            public double AddressAsDouble { get; set; }
+            public double Total { get; set; }
+        }
+
         private class SO36303462
         {
             public int Id { get; set; }

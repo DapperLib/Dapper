@@ -4120,6 +4120,9 @@ namespace Dapper
             else
             {
                 bool handled = false;
+                // the IL stack does not track signedness: without the _Un opcodes, a uint above int.MaxValue
+                // (MySQL "int unsigned", say) is sign-extended into a negative long
+                bool fromUnsigned = Type.GetTypeCode(from) is TypeCode.UInt32 or TypeCode.UInt64;
                 OpCode opCode = default;
                 switch (Type.GetTypeCode(from))
                 {
@@ -4140,20 +4143,21 @@ namespace Dapper
                             case TypeCode.Byte:
                                 opCode = OpCodes.Conv_Ovf_U1_Un; break;
                             case TypeCode.SByte:
-                                opCode = OpCodes.Conv_Ovf_I1; break;
+                                opCode = fromUnsigned ? OpCodes.Conv_Ovf_I1_Un : OpCodes.Conv_Ovf_I1; break;
                             case TypeCode.UInt16:
                                 opCode = OpCodes.Conv_Ovf_U2_Un; break;
                             case TypeCode.Int16:
-                                opCode = OpCodes.Conv_Ovf_I2; break;
+                                opCode = fromUnsigned ? OpCodes.Conv_Ovf_I2_Un : OpCodes.Conv_Ovf_I2; break;
                             case TypeCode.UInt32:
                                 opCode = OpCodes.Conv_Ovf_U4_Un; break;
                             case TypeCode.Boolean: // boolean is basically an int, at least at this level
-                            case TypeCode.Int32:
                                 opCode = OpCodes.Conv_Ovf_I4; break;
+                            case TypeCode.Int32:
+                                opCode = fromUnsigned ? OpCodes.Conv_Ovf_I4_Un : OpCodes.Conv_Ovf_I4; break;
                             case TypeCode.UInt64:
                                 opCode = OpCodes.Conv_Ovf_U8_Un; break;
                             case TypeCode.Int64:
-                                opCode = OpCodes.Conv_Ovf_I8; break;
+                                opCode = fromUnsigned ? OpCodes.Conv_Ovf_I8_Un : OpCodes.Conv_Ovf_I8; break;
                             case TypeCode.Single:
                                 opCode = OpCodes.Conv_R4; break;
                             case TypeCode.Double:
@@ -4167,6 +4171,10 @@ namespace Dapper
                 if (handled)
                 {
                     il.Emit(OpCodes.Unbox_Any, from); // stack is now [target][target][col-typed-value]
+                    if (fromUnsigned && (opCode == OpCodes.Conv_R4 || opCode == OpCodes.Conv_R8))
+                    {
+                        il.Emit(OpCodes.Conv_R_Un); // there is no single-step unsigned conversion to R4 or R8
+                    }
                     il.Emit(opCode); // stack is now [target][target][typed-value]
                     if (to == typeof(bool))
                     { // compare to zero; I checked "csc" - this is the trick it uses; nice
