@@ -1249,20 +1249,24 @@ namespace Dapper.Tests
             Assert.Equal(8, entries["Short"].Size);
             Assert.Equal(64, entries["Long"].Size);
             Assert.Equal(-1, entries["Max"].Size);
-            Assert.Null(entries["Short"].Precision);
-            Assert.Null(entries["Short"].Scale);
         }
 
         [Fact]
-        public void ParameterSnapshot_PreservesTypeAndNumericSettings()
+        public void ParameterSnapshot_PreservesDecimalValueAndType()
         {
             var p = new DynamicParameters();
-            p.Add("Amount", 12.34m, DbType.Decimal, precision: 18, scale: 2);
+            p.Add("Amount", 12.34m, DbType.Decimal, precision: 18, scale: 4);
 
             var amount = Assert.Single(p.GetParameterSnapshots());
             Assert.Equal(DbType.Decimal, amount.DbType);
-            Assert.Equal((byte)18, amount.Precision);
-            Assert.Equal((byte)2, amount.Scale);
+            Assert.Equal(12.34m, amount.Value);
+
+            using var cnn = GetClosedConnection();
+            using var cmd = cnn.CreateCommand();
+            cmd.CommandText = "select @Amount";
+            p.AddParameters(cmd);
+            Assert.Equal((byte)18, cmd.Parameters["Amount"].Precision);
+            Assert.Equal((byte)4, cmd.Parameters["Amount"].Scale);
         }
 
         [Fact]

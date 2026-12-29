@@ -397,7 +397,7 @@ int c = p.Get<int>("@c");
 
 ### Inspect parameters without executing SQL
 
-Before binding, `ParameterNames` lists inputs you supplied with `Add`. An omitted parameter lets a stored procedure use its default. An explicit null sends SQL `NULL`.
+Before binding, `ParameterNames` lists the names already stored in the bag, including output parameters. An omitted parameter lets a stored procedure use its default. An explicit null sends SQL `NULL`.
 
 ```csharp
 var p = new DynamicParameters();
@@ -425,9 +425,11 @@ var stored = p.GetParameterSnapshots().Single(x => x.Name == "Receipt");
 | Effective types, sizes and expanded lists after binding | `cmd.Parameters` |
 | Output values after the reader closes | `p.Get<T>(name)` |
 
-A snapshot includes one entry per name in `ParameterNames`. For explicit entries, `Direction` defaults to `Input`. Omitted `DbType`, `Size`, `Precision` and `Scale` stay null before binding. The provider can choose a different size when binding. Later changes to the bag leave the captured entries intact. Mutable values such as arrays remain shared.
+A snapshot includes one entry per name in `ParameterNames`. For explicit entries, `Direction` defaults to `Input`. Omitted `DbType` and `Size` stay null before binding. The provider can choose a different size when binding. Later changes to the bag leave the captured entries intact. Mutable values such as arrays remain shared.
 
 Capturing skips deferred template properties. After binding, a new capture includes the entries Dapper added from the template. For example, a template list can appear as `Ids1`, `Ids2` and `Ids3`, while an explicit `Add("Ids", ids)` keeps a single list entry.
+
+If you change a template property and bind the same bag again, a new snapshot can still show the value from the first binding. Check `cmd.Parameters` for the values sent to the current command.
 
 Both `Note` and `Receipt` start out null. To check how the provider will send or receive them, bind the parameters to a fresh command. This example uses Microsoft.Data.SqlClient and leaves the connection closed.
 

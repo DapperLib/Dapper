@@ -353,7 +353,7 @@ namespace Dapper
             {
                 var info = pair.Value;
                 entries[index++] = new ParameterSnapshot(pair.Key, info.Value, info.ParameterDirection,
-                    info.DbType, info.Size, info.Precision, info.Scale);
+                    info.DbType, info.Size);
             }
             return Array.AsReadOnly(entries);
         }

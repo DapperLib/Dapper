@@ -9,7 +9,5 @@ Dapper.DynamicParameters.ParameterSnapshot
 Dapper.DynamicParameters.ParameterSnapshot.DbType.get -> System.Data.DbType?
 Dapper.DynamicParameters.ParameterSnapshot.Direction.get -> System.Data.ParameterDirection
 Dapper.DynamicParameters.ParameterSnapshot.Name.get -> string!
-Dapper.DynamicParameters.ParameterSnapshot.Precision.get -> byte?
-Dapper.DynamicParameters.ParameterSnapshot.Scale.get -> byte?
 Dapper.DynamicParameters.ParameterSnapshot.Size.get -> int?
 Dapper.DynamicParameters.ParameterSnapshot.Value.get -> object?
