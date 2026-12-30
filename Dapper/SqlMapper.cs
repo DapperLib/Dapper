@@ -5,6 +5,7 @@
 
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Data;
@@ -2190,9 +2191,24 @@ namespace Dapper
             return intoBlock == 0 ? 0 : (padFactor - intoBlock);
         }
 
-        private static string GetInListRegex(string name, bool byPosition) => byPosition
-            ? (@"(\?)" + Regex.Escape(name) + @"\?(?!\w)(\s+(?i)unknown(?-i))?")
-            : ("([?@:$]" + Regex.Escape(name) + @")(?!\w)(\s+(?i)unknown(?-i))?");
+        // The pattern depends on the parameter name, and the static Regex methods only keep the last
+        // Regex.CacheSize (15) patterns: with more list names than that, each call parses its pattern again.
+        private const int InListRegexCacheLimit = 1000; // names can be built at runtime, so do not grow forever
+        private static readonly ConcurrentDictionary<string, Regex> _inListRegex = new(StringComparer.Ordinal),
+            _inListRegexByPosition = new(StringComparer.Ordinal);
+
+        private static Regex GetInListRegex(string name, bool byPosition)
+        {
+            var cache = byPosition ? _inListRegexByPosition : _inListRegex;
+            if (cache.TryGetValue(name, out var regex)) return regex;
+
+            var pattern = byPosition
+                ? (@"(\?)" + Regex.Escape(name) + @"\?(?!\w)(\s+(?i)unknown(?-i))?")
+                : ("([?@:$]" + Regex.Escape(name) + @")(?!\w)(\s+(?i)unknown(?-i))?");
+            regex = new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant);
+            if (cache.Count < InListRegexCacheLimit) cache.TryAdd(name, regex);
+            return regex;
+        }
 
         /// <summary>
         /// Internal use only.
@@ -2311,7 +2327,7 @@ namespace Dapper
                     var regexIncludingUnknown = GetInListRegex(namePrefix, byPosition);
                     if (count == 0)
                     {
-                        command.CommandText = Regex.Replace(command.CommandText, regexIncludingUnknown, match =>
+                        command.CommandText = regexIncludingUnknown.Replace(command.CommandText, match =>
                         {
                             var variableName = match.Groups[1].Value;
                             if (match.Groups[2].Success)
@@ -2323,7 +2339,7 @@ namespace Dapper
                             {
                                 return "(SELECT " + (byPosition ? variableName + namePrefix + variableName : variableName) + " WHERE 1 = 0)";
                             }
-                        }, RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant);
+                        });
                         var dummyParam = command.CreateParameter();
                         dummyParam.ParameterName = namePrefix;
                         dummyParam.Value = DBNull.Value;
@@ -2331,7 +2347,7 @@ namespace Dapper
                     }
                     else
                     {
-                        command.CommandText = Regex.Replace(command.CommandText, regexIncludingUnknown, match =>
+                        command.CommandText = regexIncludingUnknown.Replace(command.CommandText, match =>
                         {
                             var variableName = match.Groups[1].Value;
                             if (match.Groups[2].Success)
@@ -2357,7 +2373,7 @@ namespace Dapper
                                 }
                                 return sb.Append(')').ToStringRecycle();
                             }
-                        }, RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant);
+                        });
                     }
                 }
             }
@@ -2388,7 +2404,7 @@ namespace Dapper
 
             string? varName = null;
             var regexIncludingUnknown = GetInListRegex(namePrefix, byPosition);
-            var sql = Regex.Replace(command.CommandText, regexIncludingUnknown, match =>
+            var sql = regexIncludingUnknown.Replace(command.CommandText, match =>
             {
                 var variableName = match.Groups[1].Value;
                 if (match.Groups[2].Success)
@@ -2401,7 +2417,7 @@ namespace Dapper
                     varName = variableName;
                     return "(select cast([value] as " + colType + ") from string_split(" + variableName + ",','))";
                 }
-            }, RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant);
+            });
             if (varName is null) return false; // couldn't resolve the var!
 
             command.CommandText = sql;
