@@ -35,6 +35,7 @@
   <ItemGroup Condition="'$(TargetFramework)' != 'net481'">
     <PackageReference Include="Npgsql" />
     <PackageReference Include="Snowflake.Data" />
+    <PackageReference Include="Ydb.Sdk" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' == 'net481'">

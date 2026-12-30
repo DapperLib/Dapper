@@ -66,6 +66,8 @@ Do not build the list yourself with `string.Join`.
 
 With Npgsql (PostgreSQL), Dapper does not expand the list: it passes it as a native array parameter, so `in @Names` fails. Use `where Name = any(@Names)` instead. It is still a single parameter, so it is just as safe.
 
+With YDB, Dapper passes most lists as a single list parameter, too, but `in @Names` works as usual. Do not add parentheses: `in (@Names)` fails.
+
 ## Things that cannot be parameters
 
 Parameters stand in for values. They cannot stand in for table names, column names, or keywords such as `asc` and `desc`. If one of those depends on user input, choose it from a list that you control instead of using the input directly:

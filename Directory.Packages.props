@@ -51,6 +51,7 @@
     <PackageVersion Include="System.ValueTuple" Version="4.6.2" />
     <PackageVersion Include="xunit" Version="2.9.3" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.5" />
+    <PackageVersion Include="Ydb.Sdk" Version="0.38.2" />
   </ItemGroup>
   <ItemGroup>
     <GlobalPackageReference Include="ReferenceTrimmer" Version="3.5.7" />
