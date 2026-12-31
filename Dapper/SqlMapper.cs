@@ -2389,12 +2389,22 @@ namespace Dapper
             if (list is null || splitAt < 0) return false;
             return list switch
             {
-                IEnumerable<int> l => TryStringSplit(ref l, splitAt, namePrefix, command, "int", byPosition, (sb, i) => sb.Append(i.ToString(CultureInfo.InvariantCulture))),
-                IEnumerable<long> l => TryStringSplit(ref l, splitAt, namePrefix, command, "bigint", byPosition, (sb, i) => sb.Append(i.ToString(CultureInfo.InvariantCulture))),
-                IEnumerable<short> l => TryStringSplit(ref l, splitAt, namePrefix, command, "smallint", byPosition, (sb, i) => sb.Append(i.ToString(CultureInfo.InvariantCulture))),
-                IEnumerable<byte> l => TryStringSplit(ref l, splitAt, namePrefix, command, "tinyint", byPosition, (sb, i) => sb.Append(i.ToString(CultureInfo.InvariantCulture))),
+                IEnumerable<int> l => TryStringSplit(ref l, splitAt, namePrefix, command, "int", byPosition, (sb, i) => AppendInvariant(sb, i)),
+                IEnumerable<long> l => TryStringSplit(ref l, splitAt, namePrefix, command, "bigint", byPosition, (sb, i) => AppendInvariant(sb, i)),
+                IEnumerable<short> l => TryStringSplit(ref l, splitAt, namePrefix, command, "smallint", byPosition, (sb, i) => AppendInvariant(sb, i)),
+                IEnumerable<byte> l => TryStringSplit(ref l, splitAt, namePrefix, command, "tinyint", byPosition, (sb, i) => AppendInvariant(sb, i)),
                 _ => false,
             };
+        }
+
+        // writes the digits straight into the builder, without a string for each value
+        private static void AppendInvariant(StringBuilder sb, long value)
+        {
+#if NET6_0_OR_GREATER
+            sb.Append(CultureInfo.InvariantCulture, $"{value}");
+#else
+            sb.Append(value.ToString(CultureInfo.InvariantCulture));
+#endif
         }
 
         private static bool TryStringSplit<T>(ref IEnumerable<T> list, int splitAt, string namePrefix, IDbCommand command, string colType, bool byPosition,
