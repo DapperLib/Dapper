@@ -6,3 +6,6 @@ static Dapper.SqlMapper.QueryAsync<TReturn>(this System.Data.IDbConnection! cnn,
 virtual Dapper.SqlMapper.TypeHandler<T>.SetNullValue(System.Data.IDbDataParameter! parameter) -> void
 static Dapper.SqlMapper.Settings.ConfigureCommand.get -> System.Action<System.Data.IDbCommand!>?
 static Dapper.SqlMapper.Settings.ConfigureCommand.set -> void
+Dapper.DynamicParameters.ContainsParameter(string! name) -> bool
+Dapper.DynamicParameters.DeclaredParameterNames.get -> System.Collections.Generic.IEnumerable<string!>!
+Dapper.DynamicParameters.TryFindParameter<T>(string! name, out T value) -> bool
