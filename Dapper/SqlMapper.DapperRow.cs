@@ -30,7 +30,8 @@ namespace Dapper
             {
                 get
                 {
-                    int count = 0;
+                    // Missing trailing values are present nulls, just as in enumeration.
+                    int count = table.FieldCount - values.Length;
                     for (int i = 0; i < values.Length; i++)
                     {
                         if (!(values[i] is DeadValue)) count++;
@@ -219,7 +220,7 @@ namespace Dapper
             {
                 get
                 {
-                    return values.Count(t => !(t is DeadValue));
+                    return ((ICollection<KeyValuePair<string, object?>>)this).Count;
                 }
             }
 
