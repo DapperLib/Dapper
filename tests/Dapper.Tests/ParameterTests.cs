@@ -31,6 +31,29 @@ namespace Dapper.Tests
     public abstract class ParameterTests<TProvider> : TestBase<TProvider> where TProvider : DatabaseProvider
     {
         [Theory]
+        [InlineData(4000, false)]
+        [InlineData(4001, false)]
+        [InlineData(10000, false)]
+        [InlineData(4000, true)]
+        [InlineData(4001, true)]
+        [InlineData(10000, true)]
+        public void LongStringsKeepSqlServerMaxSizeAndRoundTrip(int length, bool list)
+        {
+            string value = new('\u0130', length);
+            object template = list ? new { Original = value, Values = new[] { value } } : new { Value = value };
+            string sql = list ? "select @Original where @Original in @Values" : "select @Value";
+            using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            new DynamicParameters(template).AddParameters(command);
+            foreach (IDbDataParameter parameter in command.Parameters)
+            {
+                Assert.Equal(length > DbString.DefaultLength ? -1 : DbString.DefaultLength, parameter.Size);
+                Assert.Equal(value, parameter.Value);
+            }
+            Assert.Equal(value, connection.QuerySingle<string>(sql, template));
+        }
+
+        [Theory]
         [InlineData(null, false)]
         [InlineData(null, true)]
         [InlineData(DbType.AnsiString, false)]

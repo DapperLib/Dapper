@@ -2265,15 +2265,15 @@ namespace Dapper
                             if (isString)
                             {
                                 listParam.Size = DbString.DefaultLength;
-                                if (item is not null && ((string)item).Length > DbString.DefaultLength)
-                                {
-                                    listParam.Size = -1;
-                                }
                             }
 
                             if (handler is null)
                             {
                                 var tmp = listParam.Value = SanitizeParameterValue(item);
+                            if (isString && item is string text && text.Length > DbString.DefaultLength)
+                            {
+                                SetStringParameterSize(listParam, -1);
+                            }
                                 if (tmp is not null && tmp is not DBNull)
                                     lastValue = tmp; // only interested in non-trivial values for padding
 
@@ -2368,6 +2368,19 @@ namespace Dapper
                         }, RegexOptions.IgnoreCase | RegexOptions.Multiline | RegexOptions.CultureInvariant);
                     }
                 }
+            }
+        }
+
+        private static void SetStringParameterSize(IDbDataParameter parameter, int size)
+        {
+            try
+            {
+                parameter.Size = size;
+            }
+            catch (ArgumentOutOfRangeException) when (size == -1 && parameter.Value is string text && text.Length > DbString.DefaultLength)
+            {
+                // Keep the max sentinel on providers that accept it; use a known length otherwise.
+                parameter.Size = text.Length;
             }
         }
 
@@ -2947,7 +2960,7 @@ namespace Dapper
 
                         il.Emit(OpCodes.Dup);// stack is now [parameters] [[parameters]] [parameter] [parameter]
                         il.Emit(OpCodes.Ldloc, sizeLocal); // stack is now [parameters] [[parameters]] [parameter] [parameter] [size]
-                        il.EmitCall(OpCodes.Callvirt, typeof(IDbDataParameter).GetProperty(nameof(IDbDataParameter.Size))!.GetSetMethod()!, null); // stack is now [parameters] [[parameters]] [parameter]
+                        il.EmitCall(OpCodes.Call, typeof(SqlMapper).GetMethod(nameof(SetStringParameterSize), BindingFlags.NonPublic | BindingFlags.Static)!, null); // stack is now [parameters] [[parameters]] [parameter]
 
                         il.MarkLabel(endOfSize);
                     }
