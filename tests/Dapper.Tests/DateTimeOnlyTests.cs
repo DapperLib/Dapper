@@ -1,4 +1,6 @@
 ﻿using System;
+using System.Data;
+using System.Globalization;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -111,6 +113,72 @@ public abstract class DateTimeOnlyTests<TProvider> : TestBase<TProvider> where T
         Assert.Equal(new DateOnly(2024, 11, 1), row.NDate);
         Assert.Equal(new DateOnly(2024, 10, 31), connection.QuerySingle<DateOnly>("select cast('2024-10-31' as varchar(10))"));
         Assert.Equal(new DateOnly(2024, 10, 31), connection.QuerySingle<DateOnly?>("select cast('2024-10-31' as varchar(10))"));
+    }
+
+    [Fact] // #2266: a registered handler must still be used for DateOnly/TimeOnly parameters
+    public void RegisteredHandlerIsUsedForParameters()
+    {
+#pragma warning disable CS0618 // LookupDbType is marked for internal use
+        try
+        {
+            SqlMapper.AddTypeHandler(DateOnlyAsStringHandler.Instance);
+            SqlMapper.AddTypeHandler(TimeOnlyAsStringHandler.Instance);
+
+            Assert.Equal(DbType.Object, SqlMapper.LookupDbType(typeof(DateOnly), "x", false, out var handler));
+            Assert.Same(DateOnlyAsStringHandler.Instance, handler);
+            Assert.Equal(DbType.Object, SqlMapper.LookupDbType(typeof(DateOnly?), "x", false, out handler));
+            Assert.Same(DateOnlyAsStringHandler.Instance, handler);
+            Assert.Equal(DbType.Object, SqlMapper.LookupDbType(typeof(TimeOnly), "x", false, out handler));
+            Assert.Same(TimeOnlyAsStringHandler.Instance, handler);
+
+            // the handlers send strings, so the server sees varchar rather than date/time
+            var row = connection.QuerySingle<(string D, string ND, string T)>(
+                "/* #2266 */ select cast(sql_variant_property(@d, 'BaseType') as varchar(20)), cast(sql_variant_property(@nd, 'BaseType') as varchar(20)), cast(sql_variant_property(@t, 'BaseType') as varchar(20))",
+                new { d = new DateOnly(2024, 10, 31), nd = (DateOnly?)new DateOnly(2024, 11, 1), t = new TimeOnly(12, 30) });
+            Assert.Equal(("varchar", "varchar", "varchar"), row);
+        }
+        finally
+        {
+            SqlMapper.AddTypeHandler(typeof(DateOnly), null);
+            SqlMapper.AddTypeHandler(typeof(TimeOnly), null);
+        }
+
+        // without a handler, the built-in support applies again
+        Assert.Null(SqlMapper.LookupDbType(typeof(DateOnly), "x", false, out var none));
+        Assert.Null(none);
+#pragma warning restore CS0618
+    }
+
+    private sealed class DateOnlyAsStringHandler : SqlMapper.TypeHandler<DateOnly>
+    {
+        public static readonly DateOnlyAsStringHandler Instance = new();
+        public override void SetValue(IDbDataParameter parameter, DateOnly value)
+        {
+            parameter.DbType = DbType.AnsiString;
+            parameter.Value = value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+        public override DateOnly Parse(object value) => value switch
+        {
+            DateOnly d => d,
+            DateTime dt => DateOnly.FromDateTime(dt),
+            _ => DateOnly.Parse(Convert.ToString(value, CultureInfo.InvariantCulture)!, CultureInfo.InvariantCulture),
+        };
+    }
+
+    private sealed class TimeOnlyAsStringHandler : SqlMapper.TypeHandler<TimeOnly>
+    {
+        public static readonly TimeOnlyAsStringHandler Instance = new();
+        public override void SetValue(IDbDataParameter parameter, TimeOnly value)
+        {
+            parameter.DbType = DbType.AnsiString;
+            parameter.Value = value.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+        }
+        public override TimeOnly Parse(object value) => value switch
+        {
+            TimeOnly t => t,
+            TimeSpan ts => TimeOnly.FromTimeSpan(ts),
+            _ => TimeOnly.Parse(Convert.ToString(value, CultureInfo.InvariantCulture)!, CultureInfo.InvariantCulture),
+        };
     }
 
     [Fact] // the pre-DateOnly reading of a date column must keep working

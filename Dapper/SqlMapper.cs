@@ -493,6 +493,14 @@ namespace Dapper
                 }
                 type = Enum.GetUnderlyingType(type);
             }
+#if NET6_0_OR_GREATER
+            // a handler registered for DateOnly/TimeOnly was used before these types had built-in support (2.1.86);
+            // keep it that way, so the built-in support only applies when no handler is registered
+            if ((type == typeof(DateOnly) || type == typeof(TimeOnly)) && typeHandlers.TryGetValue(type, out handler))
+            {
+                return DbType.Object;
+            }
+#endif
             if (typeMap.TryGetValue(type, out var mapEntry))
             {
                 if ((mapEntry.Flags & TypeMapEntryFlags.SetType) == 0)
