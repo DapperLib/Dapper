@@ -332,12 +332,48 @@ namespace Dapper
         }
 
         /// <summary>
-        /// All the names of the param in the bag, use Get to yank them out
+        /// All the names of the parameters currently in the bag, use Get to yank them out.
+        /// Parameters added as templates, e.g. anonymous objects, only appear after the
+        /// parameter bag is bound to a SQL command so that SQL-based filtering and list/custom
+        /// parameter expansion have been applied. Use <see cref="DeclaredParameterNames" />
+        /// to inspect logical parameter names before binding.
         /// </summary>
         public IEnumerable<string> ParameterNames => parameters.Select(p => p.Key);
 
         /// <summary>
-        /// Get the value of a parameter
+        /// All logical parameter names declared by this bag, including members discovered on template objects,
+        /// before any SQL-based filtering or parameter expansion is applied.
+        /// </summary>
+        public IEnumerable<string> DeclaredParameterNames
+        {
+            get
+            {
+                var names = new List<string>();
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var pair in parameters)
+                {
+                    if (!pair.Value.CameFromTemplate && seen.Add(pair.Key)) names.Add(pair.Key);
+                }
+                foreach (var member in EnumerateTemplateMembers())
+                {
+                    if (seen.Add(member.Property.Name)) names.Add(member.Property.Name);
+                }
+                return names;
+            }
+        }
+
+        /// <summary>
+        /// Whether this bag declares a parameter with the given name, or has produced a bound parameter with that name.
+        /// Name matching is case-insensitive.
+        /// </summary>
+        public bool ContainsParameter(string name)
+            => TryResolveParameter(name, out _, out _);
+
+        /// <summary>
+        /// Get the value of a parameter. Name matching is exact (case-sensitive). Note that before binding
+        /// to a SQL statement this excludes parameters coming from templates. Use <see cref="TryFindParameter{T}(string, out T)" />
+        /// to read template values before binding.
         /// </summary>
         /// <typeparam name="T"></typeparam>
         /// <param name="name"></param>
@@ -345,8 +381,105 @@ namespace Dapper
         public T Get<T>(string name)
         {
             var paramInfo = parameters[Clean(name)];
+            return ReadParameterValue<T>(paramInfo);
+        }
+
+        /// <summary>
+        /// Try to find a parameter or template member by name (case-insensitive). This foregoes SQL-based filtering.
+        /// Before binding, template members are read from the template object. After binding, an actual
+        /// bound parameter is preferred so the returned value matches what was sent to the provider.
+        /// </summary>
+        /// <remarks>
+        /// List-expansion and custom query parameters may produce multiple or differently named command
+        /// parameters; if no bound parameter matches the logical name, the declared source value is returned.
+        /// </remarks>
+        public bool TryFindParameter<T>(string name, out T value)
+        {
+            if (!TryResolveParameter(name, out var paramInfo, out var templateMember))
+            {
+                value = default!;
+                return false;
+            }
+            if (paramInfo is not null)
+            {
+                value = ReadParameterValue<T>(paramInfo);
+                return true;
+            }
+
+            var member = templateMember!.Value;
+            value = ConvertParameterValue<T>(member.Property.GetValue(member.Template));
+            return true;
+        }
+
+        private bool TryResolveParameter(string name, out ParamInfo? paramInfo, out TemplateMember? templateMember)
+        {
+            var cleanName = Clean(name);
+            if (TryGetExplicitParameter(cleanName, out paramInfo))
+            {
+                templateMember = null;
+                return true;
+            }
+            if (parameters.TryGetValue(cleanName, out paramInfo)
+                || TryGetParameterIgnoreCase(cleanName, out paramInfo))
+            {
+                templateMember = null;
+                return true;
+            }
+            if (TryFindTemplateProperty(cleanName, out var template, out var property))
+            {
+                paramInfo = null;
+                templateMember = new TemplateMember(template, property);
+                return true;
+            }
+            paramInfo = null;
+            templateMember = null;
+            return false;
+        }
+
+        private bool TryGetExplicitParameter(string cleanName, out ParamInfo? paramInfo)
+        {
+            if (parameters.TryGetValue(cleanName, out paramInfo) && !paramInfo.CameFromTemplate)
+            {
+                return true;
+            }
+
+            foreach (var pair in parameters)
+            {
+                if (!pair.Value.CameFromTemplate
+                    && string.Equals(pair.Key, cleanName, StringComparison.OrdinalIgnoreCase))
+                {
+                    paramInfo = pair.Value;
+                    return true;
+                }
+            }
+
+            paramInfo = null;
+            return false;
+        }
+
+        private bool TryGetParameterIgnoreCase(string cleanName, out ParamInfo? paramInfo)
+        {
+            foreach (var pair in parameters)
+            {
+                if (string.Equals(pair.Key, cleanName, StringComparison.OrdinalIgnoreCase))
+                {
+                    paramInfo = pair.Value;
+                    return true;
+                }
+            }
+            paramInfo = null;
+            return false;
+        }
+
+        private static T ReadParameterValue<T>(ParamInfo paramInfo)
+        {
             var attachedParam = paramInfo.AttachedParam;
             object? val = attachedParam is null ? paramInfo.Value : attachedParam.Value;
+            return ConvertParameterValue<T>(val);
+        }
+
+        private static T ConvertParameterValue<T>(object? val)
+        {
             if (val is null || val == DBNull.Value)
             {
                 // some providers surface a null output parameter as a null
@@ -359,6 +492,60 @@ namespace Dapper
                 return default!;
             }
             return (T)val!;
+        }
+
+        private readonly struct TemplateMember
+        {
+            public TemplateMember(object template, PropertyInfo property)
+            {
+                Template = template;
+                Property = property;
+            }
+
+            public object Template { get; }
+            public PropertyInfo Property { get; }
+        }
+
+        private IEnumerable<TemplateMember> EnumerateTemplateMembers()
+        {
+            if (templates is null) yield break;
+
+            foreach (var template in templates)
+            {
+                var templateType = template.GetType();
+                SqlMapper.ValidateParameterType(templateType);
+                var properties = SqlMapper.GetUnfilteredParameterProperties(templateType, out _);
+                foreach (var property in properties)
+                {
+                    yield return new TemplateMember(template, property);
+                }
+            }
+        }
+
+        private bool TryFindTemplateProperty(string cleanName, out object template, out PropertyInfo property)
+        {
+            object? foundTemplate = null;
+            PropertyInfo? foundProperty = null;
+
+            foreach (var member in EnumerateTemplateMembers())
+            {
+                if (string.Equals(member.Property.Name, cleanName, StringComparison.OrdinalIgnoreCase))
+                {
+                    foundTemplate = member.Template;
+                    foundProperty = member.Property;
+                }
+            }
+
+            if (foundProperty is not null)
+            {
+                template = foundTemplate!;
+                property = foundProperty;
+                return true;
+            }
+
+            template = null!;
+            property = null!;
+            return false;
         }
 
         /// <summary>

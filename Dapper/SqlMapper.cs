@@ -1296,7 +1296,7 @@ namespace Dapper
                     reader.Dispose();
                 }
                 if (wasClosed) cnn.Close();
-                
+
                 cmd?.Parameters.Clear();
                 cmd?.Dispose();
             }
@@ -2044,7 +2044,7 @@ namespace Dapper
                 return new ArgumentException(
                     string.IsNullOrEmpty(splitOn)
                     ? "When using the multi-mapping APIs ensure you set the splitOn param if you have keys other than Id"
-                    : $"Multi-map error: splitOn column '{splitOn}' was not found - please ensure your splitOn parameter is set and in the correct order", 
+                    : $"Multi-map error: splitOn column '{splitOn}' was not found - please ensure your splitOn parameter is set and in the correct order",
                     nameof(splitOn));
             }
             else
@@ -2492,6 +2492,124 @@ namespace Dapper
             return value;
         }
 
+        internal static void ValidateParameterType(Type type)
+        {
+            if (IsValueTuple(type))
+                throw new NotSupportedException("ValueTuple should not be used for parameters - the language-level names are not available to use as parameter names, and it adds unnecessary boxing");
+        }
+
+        internal static PropertyInfo[] GetUnfilteredParameterProperties(
+            Type type,
+            out List<PropertyInfo> allProperties)
+            => GetParameterProperties(type, filterBySql: false, sql: null, out allProperties);
+
+        [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "The runtime parameter generator requires the parameter object's public properties and constructors to be preserved.")]
+        private static PropertyInfo[] GetParameterProperties(
+            Type type,
+            bool filterBySql,
+            string? sql,
+            out List<PropertyInfo> allProperties)
+        {
+            bool isStruct = type.IsValueType;
+            var allTypeProps = type.GetProperties();
+            var propsList = new List<PropertyInfo>(allTypeProps.Length);
+            for (int i = 0; i < allTypeProps.Length; ++i)
+            {
+                var p = allTypeProps[i];
+                // The generated code loads the parameter instance and calls a public getter without arguments.
+                if (p.GetIndexParameters().Length == 0 && p.GetGetMethod() is { IsStatic: false })
+                    propsList.Add(p);
+            }
+
+            if (!isStruct && type.BaseType is not null && type.BaseType != typeof(object))
+            {
+                var declaringTypes = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase);
+                foreach (var p in propsList)
+                {
+                    if (!declaringTypes.TryGetValue(p.Name, out var declaringType) || declaringType.IsAssignableFrom(p.DeclaringType!))
+                    {
+                        declaringTypes[p.Name] = p.DeclaringType!;
+                    }
+                }
+                // Keep case-distinct members at the same level; only discard hidden base members.
+                propsList.RemoveAll(p => p.DeclaringType != declaringTypes[p.Name]);
+            }
+
+            var ctors = type.GetConstructors();
+            ParameterInfo[] ctorParams;
+            PropertyInfo[] props;
+            // try to detect tuple patterns, e.g. anon-types, and use that to choose the order
+            // otherwise: alphabetical
+            if (ctors.Length == 1 && propsList.Count == (ctorParams = ctors[0].GetParameters()).Length)
+            {
+                // check if reflection was kind enough to put everything in the right order for us
+                bool ok = true;
+                for (int i = 0; i < propsList.Count; i++)
+                {
+                    if (!string.Equals(propsList[i].Name, ctorParams[i].Name, StringComparison.OrdinalIgnoreCase))
+                    {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok)
+                {
+                    // pre-sorted; the reflection gods have smiled upon us
+                    props = propsList.ToArray();
+                }
+                else
+                { // might still all be accounted for; check the hard way
+                    var positionByName = new Dictionary<string, int>(ctorParams.Length, StringComparer.OrdinalIgnoreCase);
+                    foreach (var param in ctorParams)
+                    {
+                        positionByName[param.Name!] = param.Position;
+                    }
+                    if (positionByName.Count == propsList.Count)
+                    {
+                        int[] positions = new int[propsList.Count];
+                        ok = true;
+                        for (int i = 0; i < propsList.Count; i++)
+                        {
+                            if (!positionByName.TryGetValue(propsList[i].Name, out int pos))
+                            {
+                                ok = false;
+                                break;
+                            }
+                            positions[i] = pos;
+                        }
+                        if (ok)
+                        {
+                            props = propsList.ToArray();
+                            Array.Sort(positions, props);
+                        }
+                        else
+                        {
+                            propsList.Sort(new PropertyInfoByNameComparer());
+                            props = propsList.ToArray();
+                        }
+                    }
+                    else
+                    {
+                        propsList.Sort(new PropertyInfoByNameComparer());
+                        props = propsList.ToArray();
+                    }
+                }
+            }
+            else
+            {
+                propsList.Sort(new PropertyInfoByNameComparer());
+                props = propsList.ToArray();
+            }
+
+            if (filterBySql)
+            {
+                props = FilterParameters(props, sql!).ToArray();
+            }
+
+            allProperties = propsList;
+            return props;
+        }
+
         private static IEnumerable<PropertyInfo> FilterParameters(IEnumerable<PropertyInfo> parameters, string sql)
         {
             var list = new List<PropertyInfo>(16);
@@ -2649,18 +2767,15 @@ namespace Dapper
         {
             Type type = identity.ParametersType!;
 
-            if (IsValueTuple(type))
-            {
-                throw new NotSupportedException("ValueTuple should not be used for parameters - the language-level names are not available to use as parameter names, and it adds unnecessary boxing");
-            }
+            ValidateParameterType(type);
 
             bool filterParams = removeUnused && identity.CommandType.GetValueOrDefault(CommandType.Text) == CommandType.Text;
-            
+
             if (filterParams && Settings.SupportLegacyParameterTokens)
             {
                 filterParams = !CompiledRegex.LegacyParameter.IsMatch(identity.Sql);
             }
-            
+
             var dm = new DynamicMethod("ParamInfo" + Guid.NewGuid().ToString(), null, [typeof(IDbCommand), typeof(object)], type, true);
 
             var il = dm.GetILGenerator();
@@ -2686,89 +2801,7 @@ namespace Dapper
             il.Emit(OpCodes.Ldarg_0); // stack is now [command]
             il.EmitCall(OpCodes.Callvirt, typeof(IDbCommand).GetProperty(nameof(IDbCommand.Parameters))!.GetGetMethod()!, null); // stack is now [parameters]
 
-            var allTypeProps = type.GetProperties();
-            var propsList = new List<PropertyInfo>(allTypeProps.Length);
-            for (int i = 0; i < allTypeProps.Length; ++i)
-            {
-                var p = allTypeProps[i];
-                // The generated code loads the parameter instance and calls a public getter without arguments.
-                if (p.GetIndexParameters().Length == 0 && p.GetGetMethod() is { IsStatic: false })
-                    propsList.Add(p);
-            }
-
-            if (!isStruct && type.BaseType is not null && type.BaseType != typeof(object))
-            {
-                var declaringTypes = new Dictionary<string, Type>(StringComparer.OrdinalIgnoreCase);
-                foreach (var p in propsList)
-                {
-                    if (!declaringTypes.TryGetValue(p.Name, out var declaringType) || declaringType.IsAssignableFrom(p.DeclaringType!))
-                    {
-                        declaringTypes[p.Name] = p.DeclaringType!;
-                    }
-                }
-                // Keep case-distinct members at the same level; only discard hidden base members.
-                propsList.RemoveAll(p => p.DeclaringType != declaringTypes[p.Name]);
-            }
-
-            var ctors = type.GetConstructors();
-            ParameterInfo[] ctorParams;
-            IEnumerable<PropertyInfo>? props = null;
-            // try to detect tuple patterns, e.g. anon-types, and use that to choose the order
-            // otherwise: alphabetical
-            if (ctors.Length == 1 && propsList.Count == (ctorParams = ctors[0].GetParameters()).Length)
-            {
-                // check if reflection was kind enough to put everything in the right order for us
-                bool ok = true;
-                for (int i = 0; i < propsList.Count; i++)
-                {
-                    if (!string.Equals(propsList[i].Name, ctorParams[i].Name, StringComparison.OrdinalIgnoreCase))
-                    {
-                        ok = false;
-                        break;
-                    }
-                }
-                if (ok)
-                {
-                    // pre-sorted; the reflection gods have smiled upon us
-                    props = propsList;
-                }
-                else
-                { // might still all be accounted for; check the hard way
-                    var positionByName = new Dictionary<string, int>(ctorParams.Length, StringComparer.OrdinalIgnoreCase);
-                    foreach (var param in ctorParams)
-                    {
-                        positionByName[param.Name!] = param.Position;
-                    }
-                    if (positionByName.Count == propsList.Count)
-                    {
-                        int[] positions = new int[propsList.Count];
-                        ok = true;
-                        for (int i = 0; i < propsList.Count; i++)
-                        {
-                            if (!positionByName.TryGetValue(propsList[i].Name, out int pos))
-                            {
-                                ok = false;
-                                break;
-                            }
-                            positions[i] = pos;
-                        }
-                        if (ok)
-                        {
-                            props = propsList.ToArray();
-                            Array.Sort(positions, (PropertyInfo[])props);
-                        }
-                    }
-                }
-            }
-            if (props is null)
-            {
-                propsList.Sort(new PropertyInfoByNameComparer());
-                props = propsList;
-            }
-            if (filterParams)
-            {
-                props = FilterParameters(props, identity.Sql);
-            }
+            var props = GetParameterProperties(type, filterBySql: filterParams, sql: identity.Sql, out var propsList);
 
             var callOpCode = isStruct ? OpCodes.Call : OpCodes.Callvirt;
             foreach (var prop in props)
