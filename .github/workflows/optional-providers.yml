@@ -1,0 +1,54 @@
+name: Optional Providers
+
+# Providers that are too heavy or too niche to start on every build. Their tests skip themselves when
+# the server is unreachable (see the Fact<Provider> attributes), so the main build is unaffected; this
+# workflow is where they run against a real server. It runs:
+# - manually, from the Actions tab: choose a branch, tick the providers;
+# - on a pull request that changes one of the provider test files below.
+# Failures here do not block merging unless this is made a required check.
+#
+# To add a provider: a job like `ydb` below (its own service container, tests filtered to that
+# provider), a workflow_dispatch input to tick, and its test file in the pull_request paths.
+on:
+  workflow_dispatch:
+    inputs:
+      ydb:
+        description: YDB
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+    - 'tests/Dapper.Tests/Providers/YdbTests.cs'
+    - '.github/workflows/optional-providers.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  ydb:
+    name: YDB
+    if: github.event_name != 'workflow_dispatch' || inputs.ydb
+    runs-on: ubuntu-latest
+    services:
+      ydb:
+        image: ydbplatform/local-ydb:latest # has its own health check, which the runner waits for
+        # a fixed port, and hostname localhost: the server hands out its own endpoint for discovery,
+        # so the address it thinks it has must also work from the runner
+        ports:
+        - 2136:2136
+        options: --hostname localhost
+        env:
+          YDB_USE_IN_MEMORY_PDISKS: 'true'
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0 # depth is needed for nbgv
+    - name: Setup dotnet
+      uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: '10.0.x'
+    - name: YDB Tests
+      run: dotnet test tests/Dapper.Tests/Dapper.Tests.csproj -c Release -f net10.0 --filter "FullyQualifiedName~Dapper.Tests.YdbTests" --logger GitHubActions -p:CI=true
+      env:
+        YdbConnectionString: Host=localhost;Port=2136;Database=/local
