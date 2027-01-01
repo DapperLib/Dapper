@@ -39,6 +39,17 @@ namespace Dapper
                 set { SetAllowedCommandBehaviors(CommandBehavior.SingleRow, value); }
             }
 
+            /// <summary>
+            /// When true, skips the explicit call to <see cref="IDbCommand.Cancel"/> before disposing an open
+            /// reader when a synchronous single-row query fails. The default is false.
+            /// </summary>
+            /// <remarks>
+            /// This can prevent cancellation errors such as Oracle's ORA-01013 from masking the original exception.
+            /// This setting applies to all providers. On SQL Server, disposing without cancellation can drain
+            /// the remaining rows and make failures on large result sets slower.
+            /// </remarks>
+            public static bool SkipCommandCancellationOnQueryRowFailure { get; set; }
+
             internal static bool DisableCommandBehaviorOptimizations(CommandBehavior behavior, Exception ex)
             {
                 if (AllowedCommandBehaviors == DefaultAllowedCommandBehaviors
@@ -65,6 +76,7 @@ namespace Dapper
             public static void SetDefaults()
             {
                 CommandTimeout = null;
+                SkipCommandCancellationOnQueryRowFailure = false;
                 ConfigureCommand = null;
                 ApplyNullValues = PadListExpansions = UseIncrementalPseudoPositionalParameterNames = PreferTypeHandlersForEnums = false;
                 AllowedCommandBehaviors = DefaultAllowedCommandBehaviors;

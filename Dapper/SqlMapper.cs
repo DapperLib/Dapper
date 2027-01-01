@@ -1380,7 +1380,7 @@ namespace Dapper
             {
                 if (reader is not null)
                 {
-                    if (!reader.IsClosed)
+                    if (!Settings.SkipCommandCancellationOnQueryRowFailure && !reader.IsClosed)
                     {
                         try { cmd?.Cancel(); }
                         catch { /* don't spoil any existing exception */ }
