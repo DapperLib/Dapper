@@ -948,7 +948,7 @@ namespace Dapper
             var identity = new Identity<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh>(command.CommandText, command.CommandTypeDirect, cnn, typeof(TFirst), param?.GetType());
             var info = GetCacheInfo(identity, param, command.AddToCache);
             bool wasClosed = cnn.State == ConnectionState.Closed;
-            using var cmd = command.TrySetupAsyncCommand(cnn, info.ParamReader);
+            DbCommand? cmd = command.TrySetupAsyncCommand(cnn, info.ParamReader);
             DbDataReader? reader = null;
             try
             {
@@ -961,12 +961,14 @@ namespace Dapper
                 }
                 var results = MultiMapImpl<TFirst, TSecond, TThird, TFourth, TFifth, TSixth, TSeventh, TReturn>(null, CommandDefinition.ForCallback(command.Parameters, command.Flags), map, splitOn, reader, identity, true, info);
                 wasClosed = false; // handing back open reader; rely on command-behavior
-                var deferred = ExecuteReaderSync(reader, results);
-                reader = null; // to prevent it being disposed before the caller gets to see it
+                var deferred = ExecuteReaderSync(reader, cmd, results);
+                reader = null; // to prevent them being disposed before the caller gets to see the rows
+                cmd = null;
                 return deferred;
             }
             finally
             {
+                using (cmd)
                 using (reader) { /* dispose if non-null */ }
                 if (wasClosed) cnn.Close();
             }
@@ -1019,7 +1021,7 @@ namespace Dapper
             var identity = new IdentityWithTypes(command.CommandText, command.CommandTypeDirect, cnn, types[0], param?.GetType(), types);
             var info = GetCacheInfo(identity, param, command.AddToCache);
             bool wasClosed = cnn.State == ConnectionState.Closed;
-            using var cmd = command.TrySetupAsyncCommand(cnn, info.ParamReader);
+            DbCommand? cmd = command.TrySetupAsyncCommand(cnn, info.ParamReader);
             DbDataReader? reader = null;
             try
             {
@@ -1032,12 +1034,14 @@ namespace Dapper
                 }
                 var results = MultiMapImpl(null, CommandDefinition.ForCallback(command.Parameters, command.Flags), types, map, splitOn, reader, identity, true, info);
                 wasClosed = false; // handing back open reader; rely on command-behavior
-                var deferred = ExecuteReaderSync(reader, results);
-                reader = null; // to prevent it being disposed before the caller gets to see it
+                var deferred = ExecuteReaderSync(reader, cmd, results);
+                reader = null; // to prevent them being disposed before the caller gets to see the rows
+                cmd = null;
                 return deferred;
             }
             finally
             {
+                using (cmd)
                 using (reader) { /* dispose if non-null */ }
                 if (wasClosed) cnn.Close();
             }
@@ -1081,11 +1085,12 @@ namespace Dapper
         }
 
         // wraps an already-materialized (but not yet enumerated) multi-map sequence so that the reader
-        // it depends on stays open until the caller actually finishes enumerating it; needed because the
+        // it depends on, and its command, stay open until the caller actually finishes enumerating it; needed because the
         // multi-map sequence is produced by a lazy (yield-based) iterator that doesn't run until enumerated,
         // which happens *after* this async method has already returned control to the caller.
-        private static IEnumerable<TReturn> ExecuteReaderSync<TReturn>(DbDataReader reader, IEnumerable<TReturn> results)
+        private static IEnumerable<TReturn> ExecuteReaderSync<TReturn>(DbDataReader reader, DbCommand cmd, IEnumerable<TReturn> results)
         {
+            using (cmd)
             using (reader)
             {
                 foreach (var item in results)
