@@ -25,6 +25,7 @@ namespace Dapper
 
         private sealed class Clauses : List<Clause>
         {
+            private static readonly Regex _or = new Regex(@"\bOR\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             private readonly string _joiner, _prefix, _postfix;
 
             public Clauses(string joiner, string prefix = "", string postfix = "")
@@ -42,15 +43,20 @@ namespace Dapper
                     ? _prefix +
                       string.Join(_joiner,
                           this.Where(a => !a.IsInclusive)
-                              .Select(c => c.Sql)
+                              .Select(GetSql)
                               .Union(new[]
                               {
                                   " ( " +
-                                  string.Join(" OR ", this.Where(a => a.IsInclusive).Select(c => c.Sql).ToArray()) +
+                                  string.Join(" OR ", this.Where(a => a.IsInclusive).Select(c => c.Sql)) +
                                   " ) "
-                              }).ToArray()) + _postfix
-                    : _prefix + string.Join(_joiner, this.Select(c => c.Sql).ToArray()) + _postfix;
+                              })) + _postfix
+                    : _prefix + string.Join(_joiner, this.Select(GetSql)) + _postfix;
             }
+
+            // AND binds tighter than OR, so a clause containing OR needs brackets when joined to others with AND;
+            // the closing bracket goes on its own line so that a trailing -- comment in the clause cannot swallow it
+            private string GetSql(Clause clause) =>
+                Count > 1 && _joiner.Trim() == "AND" && _or.IsMatch(clause.Sql) ? "(" + clause.Sql + "\n)" : clause.Sql;
         }
 
         public class Template
@@ -107,7 +113,7 @@ namespace Dapper
         public Template AddTemplate(string sql, dynamic? parameters = null) =>
             new Template(this, sql, (object?)parameters);
 
-        protected SqlBuilder AddClause(string name, string sql, object? parameters, string joiner, string prefix = "", string postfix = "", bool isInclusive = false)
+        protected virtual SqlBuilder AddClause(string name, string sql, object? parameters, string joiner, string prefix = "", string postfix = "", bool isInclusive = false)
         {
             if (!_data.TryGetValue(name, out var clauses))
             {
@@ -135,7 +141,7 @@ namespace Dapper
             AddClause("where", sql, (object?)parameters, " AND ", "WHERE ", "\n", false);
 
         public SqlBuilder OrWhere(string sql, dynamic? parameters = null) =>
-            AddClause("where", sql, (object?)parameters, " OR ", "WHERE ", "\n", true);
+            AddClause("where", sql, (object?)parameters, " AND ", "WHERE ", "\n", true);
 
         public SqlBuilder OrderBy(string sql, dynamic? parameters = null) =>
             AddClause("orderby", sql, (object?)parameters, " , ", "ORDER BY ", "\n", false);

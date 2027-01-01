@@ -5,6 +5,7 @@ using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CSharp.RuntimeBinder;
 using Xunit;
@@ -29,6 +30,58 @@ namespace Dapper.Tests
 #endif
     public abstract class MiscTests<TProvider> : TestBase<TProvider> where TProvider : DatabaseProvider
     {
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void DapperRowCopiesMissingTrailingValuesAsNull(bool removeOriginal)
+        {
+            var rows = connection.Query("select 1 as Id union all select 2")
+                .Cast<IDictionary<string, object?>>().ToArray();
+            rows[0].Add("Added", 42);
+            rows[0].Add("Another", null);
+            var sibling = rows[1];
+            if (removeOriginal) sibling.Remove("Id");
+            var expected = sibling.Select(pair => pair).ToArray();
+            Assert.Contains(new KeyValuePair<string, object?>("Added", null), expected);
+            Assert.Contains(new KeyValuePair<string, object?>("Another", null), expected);
+            Assert.Equal(expected.Length, sibling.Count);
+            Assert.Equal(expected.Length, ((IReadOnlyDictionary<string, object?>)sibling).Count);
+            Assert.Equal(expected, sibling.ToArray());
+            var destination = new KeyValuePair<string, object?>[expected.Length + 2];
+            sibling.CopyTo(destination, 1);
+            Assert.Equal(expected, destination.Skip(1).Take(expected.Length));
+            Assert.Equal(expected.Select(pair => pair.Key), sibling.Keys);
+            Assert.Equal(expected.Select(pair => pair.Value), sibling.Values);
+            Assert.True(sibling.TryGetValue("Added", out var value));
+            Assert.Null(value);
+        }
+
+        [Fact]
+        public async Task ConfigureCommand_RunsAfterDapperSetup()
+        {
+            const string Marker = "/* ConfigureCommand_RunsAfterDapperSetup */";
+            int calls = 0, parameterCount = -1;
+            var old = SqlMapper.Settings.ConfigureCommand;
+            SqlMapper.Settings.ConfigureCommand = cmd =>
+            {
+                if (!cmd.CommandText.Contains(Marker)) return; // only touch this test's commands
+                Interlocked.Increment(ref calls);
+                parameterCount = cmd.Parameters.Count;
+                cmd.CommandText = "select @x + 1 " + Marker; // the callback can change the command
+            };
+            try
+            {
+                Assert.Equal(43, connection.QuerySingle<int>("select @x " + Marker, new { x = 42 }));
+                Assert.Equal(1, parameterCount); // parameters are already added
+                Assert.Equal(43, await connection.QuerySingleAsync<int>("select @x " + Marker, new { x = 42 }));
+                Assert.Equal(2, calls);
+            }
+            finally
+            {
+                SqlMapper.Settings.ConfigureCommand = old;
+            }
+        }
+
         [Fact]
         public void TestNullableGuidSupport()
         {
@@ -538,7 +591,7 @@ insert #users16726709 values ('Fred','Bloggs') insert #users16726709 values ('To
             {
             }
 
-            // should not exception, since enumertated
+            // should not exception, since enumerated
             en = connection.Query("select 1 as one", buffered: false);
 
             Assert.True(gotException);
@@ -1357,6 +1410,51 @@ insert TPTable (Value) values (2), (568)");
             var results = await connection.QueryAsync<One, Two, (One,Two)>(@"SELECT 1 AS OID, 2 AS OID, 'Name' AS Name", (x,y) => (x,y), splitOn: "OID");
 
             Assert.Single(results);
+        }
+
+        private struct Issue1900_Foo
+        {
+            public int ID { get; set; }
+            public string? Name { get; set; }
+        }
+
+        [Fact]
+        public void Issue1900_NullableStruct_PopulatedRow()
+        {
+            const string sql = "SELECT 1 AS [ID], 'Something' AS [Name]";
+
+            var first = connection.QueryFirstOrDefault<Issue1900_Foo?>(sql);
+            Assert.NotNull(first);
+            Assert.Equal(1, first.Value.ID);
+            Assert.Equal("Something", first.Value.Name);
+
+            var single = connection.Query<Issue1900_Foo?>(sql).Single();
+            Assert.NotNull(single);
+            Assert.Equal(1, single.Value.ID);
+            Assert.Equal("Something", single.Value.Name);
+        }
+
+        [Fact]
+        public void Issue1900_NullableStruct_NoRows()
+        {
+            var row = connection.QueryFirstOrDefault<Issue1900_Foo?>("SELECT 1 AS [ID], 'Something' AS [Name] WHERE 1 = 0");
+            Assert.Null(row);
+        }
+
+        [Fact]
+        public async Task Issue1900_NullableStruct_PopulatedRow_Async()
+        {
+            var row = (await connection.QueryAsync<Issue1900_Foo?>("SELECT 1 AS [ID], 'Something' AS [Name]")).Single();
+            Assert.NotNull(row);
+            Assert.Equal(1, row.Value.ID);
+            Assert.Equal("Something", row.Value.Name);
+        }
+
+        [Fact]
+        public void Issue1900_NullableInt_Unchanged()
+        {
+            Assert.Equal(5, connection.QuerySingle<int?>("SELECT 5"));
+            Assert.Null(connection.QuerySingle<int?>("SELECT NULL"));
         }
 
         [Fact]

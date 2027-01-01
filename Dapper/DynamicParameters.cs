@@ -5,6 +5,7 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Threading;
 
 namespace Dapper
 {
@@ -14,12 +15,30 @@ namespace Dapper
     public partial class DynamicParameters : SqlMapper.IDynamicParameters, SqlMapper.IParameterLookup, SqlMapper.IParameterCallbacks
     {
         internal const DbType EnumerableMultiParameter = (DbType)(-1);
-        private static readonly Dictionary<SqlMapper.Identity, Action<IDbCommand, object>> paramReaderCache = new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>();
+        private static Dictionary<SqlMapper.Identity, Action<IDbCommand, object>> paramReaderCache = new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>();
+        private static Dictionary<SqlMapper.Identity, Action<IDbCommand, object>> paramReaderCacheWithUnused = new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>();
         private readonly Dictionary<string, ParamInfo> parameters = new Dictionary<string, ParamInfo>();
         private List<object>? templates;
 
-        object? SqlMapper.IParameterLookup.this[string name] =>
-            parameters.TryGetValue(name, out ParamInfo? param) ? param.Value : null;
+        internal static void PurgeQueryCache()
+        {
+            // In-flight binders may finish using the old cache without repopulating the new one.
+            Interlocked.Exchange(ref paramReaderCache, new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>());
+            Interlocked.Exchange(ref paramReaderCacheWithUnused, new Dictionary<SqlMapper.Identity, Action<IDbCommand, object>>());
+        }
+
+        object? SqlMapper.IParameterLookup.this[string name]
+        {
+            get
+            {
+                if (parameters.TryGetValue(name, out ParamInfo? param)) return param.Value;
+                foreach (var pair in parameters)
+                {
+                    if (string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase)) return pair.Value.Value;
+                }
+                return null;
+            }
+        }
 
         /// <summary>
         /// construct a dynamic parameter bag
@@ -148,6 +167,22 @@ namespace Dapper
         }
 
         /// <summary>
+        /// Add all the parameters needed to the command just before it executes, using the
+        /// command's own text and type for any query-specific handling (literal tokens, etc);
+        /// this allows external tooling (for example build-time code generators) to apply a
+        /// parameter bag without constructing an <see cref="SqlMapper.Identity"/>
+        /// </summary>
+        /// <param name="command">The raw command prior to execution</param>
+        public void AddParameters(IDbCommand command)
+        {
+            if (command is null) throw new ArgumentNullException(nameof(command));
+            // dispatch via the interface so that a subclass which hides AddParameters and
+            // re-implements IDynamicParameters (an established extension pattern) still runs
+            ((SqlMapper.IDynamicParameters)this).AddParameters(command, new SqlMapper.Identity(
+                command.CommandText, command.CommandType, command.Connection!, null, GetType()));
+        }
+
+        /// <summary>
         /// If true, the command-text is inspected and only values that are clearly used are included on the connection
         /// </summary>
         public bool RemoveUnused { get; set; }
@@ -169,17 +204,20 @@ namespace Dapper
 
             if (templates is not null)
             {
+                // The generated reader embeds the filtering decision; do not share it across settings.
+                bool removeUnused = RemoveUnused;
+                var cache = removeUnused ? Volatile.Read(ref paramReaderCache) : Volatile.Read(ref paramReaderCacheWithUnused);
                 foreach (var template in templates)
                 {
                     var newIdent = identity.ForDynamicParameters(template.GetType());
                     Action<IDbCommand, object> appender;
 
-                    lock (paramReaderCache)
+                    lock (cache)
                     {
-                        if (!paramReaderCache.TryGetValue(newIdent, out appender!))
+                        if (!cache.TryGetValue(newIdent, out appender!))
                         {
-                            appender = SqlMapper.CreateParamInfoGenerator(newIdent, true, RemoveUnused, literals);
-                            paramReaderCache[newIdent] = appender;
+                            appender = SqlMapper.CreateParamInfoGenerator(newIdent, true, removeUnused, literals);
+                            cache[newIdent] = appender;
                         }
                     }
 
@@ -207,10 +245,10 @@ namespace Dapper
                         });
                     }
                 }
-
-                // Now that the parameters are added to the command, let's place our output callbacks
-                outputCallbacks?.ForEach(generator => generator());
             }
+
+            // Now that the template parameters are added to the command, let's place our output callbacks
+            outputCallbacks?.ForEach(generator => generator());
 
             foreach (var param in parameters.Values)
             {
@@ -222,17 +260,18 @@ namespace Dapper
                 var isCustomQueryParameter = val is SqlMapper.ICustomQueryParameter;
 
                 SqlMapper.ITypeHandler? handler = null;
-                if (dbType is null && val is not null && !isCustomQueryParameter)
+                if (val is not null && !isCustomQueryParameter)
                 {
 #pragma warning disable 618
-                    dbType = SqlMapper.LookupDbType(val.GetType(), name, true, out handler);
+                    var inferredDbType = SqlMapper.LookupDbType(val.GetType(), name, dbType is null, out handler);
+                    dbType ??= inferredDbType;
 #pragma warning disable 618
                 }
                 if (isCustomQueryParameter)
                 {
                     ((SqlMapper.ICustomQueryParameter)val!).AddParameter(command, name);
                 }
-                else if (dbType == EnumerableMultiParameter)
+                else if (dbType == EnumerableMultiParameter || (handler is null && val is IEnumerable<DbString>))
                 {
 #pragma warning disable 612, 618
                     SqlMapper.PackListParameters(command, name, val);
@@ -308,8 +347,11 @@ namespace Dapper
             var paramInfo = parameters[Clean(name)];
             var attachedParam = paramInfo.AttachedParam;
             object? val = attachedParam is null ? paramInfo.Value : attachedParam.Value;
-            if (val == DBNull.Value)
+            if (val is null || val == DBNull.Value)
             {
+                // some providers surface a null output parameter as a null
+                // Value rather than DBNull.Value; treat both the same rather
+                // than unboxing null to a value type (NullReferenceException)
                 if (default(T) is not null)
                 {
                     throw new ApplicationException("Attempting to cast a DBNull to a non nullable type! Note that out/return parameters will not have updated values until the data stream completes (after the 'foreach' for Query(..., buffered: false), or after the GridReader has been disposed for QueryMultiple)");
@@ -387,10 +429,10 @@ namespace Dapper
             }
             while (diving is not null);
 
-            var dynamicParamName = string.Concat(names.ToArray());
+            var dynamicParamName = string.Concat(names);
 
             // Before we get all emitty...
-            var lookup = string.Join("|", names.ToArray());
+            var lookup = string.Join("|", names);
 
             var cache = CachedOutputSetters<T>.Cache;
             var setter = (Action<object, DynamicParameters>?)cache[lookup];
@@ -429,8 +471,9 @@ namespace Dapper
             var lastMember = lastMemberAccess.Member;
             if (lastMember is PropertyInfo property)
             {
-                var set = property.GetSetMethod(true);
-                il.Emit(OpCodes.Callvirt, set!); // SET
+                var set = property.GetSetMethod(true)
+                    ?? throw new InvalidOperationException($"Property '{property.Name}' must have a setter to be used as an output parameter.");
+                il.Emit(OpCodes.Callvirt, set); // SET
             }
             else
             {
@@ -455,11 +498,18 @@ namespace Dapper
 
                 if (parameters.TryGetValue(dynamicParamName, out ParamInfo? parameter))
                 {
-                    parameter.ParameterDirection = parameter.AttachedParam.Direction = ParameterDirection.InputOutput;
-
-                    if (parameter.AttachedParam.Size == 0)
+                    parameter.ParameterDirection = ParameterDirection.InputOutput;
+                    if (parameter.AttachedParam is { } attached)
                     {
-                        parameter.Size = parameter.AttachedParam.Size = sizeToSet;
+                        attached.Direction = ParameterDirection.InputOutput;
+                        if (attached.Size == 0)
+                        {
+                            parameter.Size = attached.Size = sizeToSet;
+                        }
+                    }
+                    else
+                    {
+                        parameter.Size ??= sizeToSet;
                     }
                 }
                 else

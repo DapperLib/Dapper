@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Reflection;
 
@@ -33,6 +34,7 @@ namespace Dapper
 
             static MethodInfo Throw(PropertyInfo propertyInfo) => throw new InvalidOperationException("Property setting not found for: " + propertyInfo?.Name);
         }
+        [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "The property was obtained from the mapped type and its setter must be preserved whenever the property is preserved.")]
         internal static MethodInfo? GetPropertySetter(PropertyInfo propertyInfo, Type type)
         {
             if (propertyInfo.DeclaringType == type) return propertyInfo.GetSetMethod(true);
@@ -46,6 +48,7 @@ namespace Dapper
                    null)!.GetSetMethod(true);
         }
 
+        [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "Dapper's runtime mapping contract requires the mapped type's properties to be preserved.")]
         internal static List<PropertyInfo> GetSettableProps(Type t)
         {
             return t
@@ -54,6 +57,7 @@ namespace Dapper
                   .ToList();
         }
 
+        [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "Dapper's runtime mapping contract requires the mapped type's fields to be preserved.")]
         private static FieldInfo[] GetSettableFields(Type t)
         {
             return t.GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
@@ -67,6 +71,8 @@ namespace Dapper
         /// <returns>Matching constructor or default one</returns>
         public ConstructorInfo? FindConstructor(string[] names, Type[] types)
         {
+            ConstructorInfo? fallback = null;
+            int fallbackCount = 0;
             var constructors = _type.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
             foreach (ConstructorInfo ctor in constructors.OrderBy(c => c.IsPublic ? 0 : (c.IsPrivate ? 2 : 1)).ThenBy(c => c.GetParameters().Length))
             {
@@ -77,6 +83,7 @@ namespace Dapper
                 if (ctorParameters.Length != types.Length)
                     continue;
 
+                bool needsConversion = false;
                 int i = 0;
                 for (; i < ctorParameters.Length; i++)
                 {
@@ -90,23 +97,37 @@ namespace Dapper
                         break;
                     }
 
-                    if (types[i] == typeof(byte[]) && ctorParameters[i].ParameterType.FullName == SqlMapper.LinqBinary)
+                    var columnType = Nullable.GetUnderlyingType(types[i]) ?? types[i];
+                    if (columnType == typeof(byte[]) && ctorParameters[i].ParameterType.FullName == SqlMapper.LinqBinary)
                         continue;
                     var unboxedType = Nullable.GetUnderlyingType(ctorParameters[i].ParameterType) ?? ctorParameters[i].ParameterType;
-                    if ((unboxedType != types[i] && !SqlMapper.HasTypeHandler(unboxedType))
-                        && !(unboxedType.IsEnum && Enum.GetUnderlyingType(unboxedType) == types[i])
-                        && !(unboxedType == typeof(char) && types[i] == typeof(string))
-                        && !(unboxedType.IsEnum && types[i] == typeof(string)))
+                    if ((unboxedType != columnType && !SqlMapper.HasTypeHandler(unboxedType))
+                        && !(unboxedType.IsEnum && Enum.GetUnderlyingType(unboxedType) == columnType)
+                        && !(unboxedType == typeof(char) && columnType == typeof(string))
+                        && !(unboxedType.IsEnum && columnType == typeof(string)))
                     {
+                        // Use the same conversion as property mapping, but prefer an existing match.
+                        if (unboxedType == typeof(bool)
+                            && Type.GetTypeCode(types[i]) is >= TypeCode.SByte and <= TypeCode.Decimal
+                            && !types[i].IsEnum)
+                        {
+                            needsConversion = true;
+                            continue;
+                        }
                         break;
                     }
                 }
 
                 if (i == ctorParameters.Length)
-                    return ctor;
+                {
+                    if (!needsConversion) return ctor;
+                    fallback = ctor;
+                    fallbackCount++;
+                }
             }
 
-            return null;
+            // Avoid choosing between overloads that only match via numeric-to-boolean conversion.
+            return fallbackCount == 1 ? fallback : null;
         }
 
         /// <summary>
