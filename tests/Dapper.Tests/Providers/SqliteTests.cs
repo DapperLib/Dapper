@@ -324,6 +324,36 @@ namespace Dapper.Tests
             Assert.Equal(0, connection.Cancels);
         }
 
+        [FactSqlite]
+        public async Task QueryAsync_MultiMap_Unbuffered_KeepsReaderOpen_Issue2340()
+        {
+            const string sql = "select 1 as Id, 10 as Id union all select 2, 20";
+            foreach (var open in new[] { true, false })
+            {
+                using var connection = GetSQLiteConnection(open);
+                var expectedState = connection.State;
+
+                var typed = await connection.QueryAsync<long, long, long>(sql, (a, b) => a + b, buffered: false);
+                Assert.Equal(new long[] { 11, 22 }, typed);
+                Assert.Equal(expectedState, connection.State);
+
+                var untyped = await connection.QueryAsync(sql, new[] { typeof(long), typeof(long) },
+                    row => (long)row[0] + (long)row[1], buffered: false);
+                Assert.Equal(new long[] { 11, 22 }, untyped);
+                Assert.Equal(expectedState, connection.State);
+            }
+        }
+
+        [FactSqlite]
+        public async Task QueryAsync_MultiMap_Unbuffered_StopEarly_ClosesConnection()
+        {
+            using var connection = GetSQLiteConnection(open: false);
+            var rows = await connection.QueryAsync<long, long, long>(
+                "select 1 as Id, 10 as Id union all select 2, 20", (a, b) => a + b, buffered: false);
+            Assert.Equal(11, rows.First());
+            Assert.Equal(ConnectionState.Closed, connection.State);
+        }
+
         // counts DbCommand.Cancel calls; everything else is passed through
         private sealed class CancelCountingConnection(DbConnection inner) : DbConnection
         {
