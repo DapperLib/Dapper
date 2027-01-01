@@ -89,6 +89,16 @@ namespace Dapper
         /// </summary>
         public class Identity : IEquatable<Identity>
         {
+            internal bool AddToCache { get; private set; } = true;
+
+            internal Identity WithoutCaching()
+            {
+                // Preserve derived identity metadata without mutating a shared cache key.
+                var copy = (Identity)MemberwiseClone();
+                copy.AddToCache = false;
+                return copy;
+            }
+
             internal virtual int TypeCount => 0;
 
             internal virtual Type GetType(int index) => throw new IndexOutOfRangeException(nameof(index));
@@ -115,7 +125,7 @@ namespace Dapper
             /// <param name="type">The parameters type to create an <see cref="Identity"/> for.</param>
             /// <returns></returns>
             public Identity ForDynamicParameters(Type type) =>
-                new Identity(sql, commandType, connectionString, this.type, type, 0, -1);
+                new Identity(sql, commandType, connectionString, this.type, type, 0, -1) { AddToCache = this.AddToCache };
 #pragma warning restore CS0618 // Type or member is obsolete
 
             internal Identity(string sql, CommandType? commandType, IDbConnection connection, Type? type, Type? parametersType)

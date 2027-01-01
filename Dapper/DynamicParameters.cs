@@ -212,7 +212,11 @@ namespace Dapper
                     var newIdent = identity.ForDynamicParameters(template.GetType());
                     Action<IDbCommand, object> appender;
 
-                    lock (cache)
+                    if (!identity.AddToCache)
+                    {
+                        appender = SqlMapper.CreateParamInfoGenerator(newIdent, true, removeUnused, literals);
+                    }
+                    else lock (cache)
                     {
                         if (!cache.TryGetValue(newIdent, out appender!))
                         {

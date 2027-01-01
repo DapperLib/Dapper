@@ -12,6 +12,58 @@ namespace Dapper.Tests;
 [Collection(NonParallelDefinition.Name)]
 public class DynamicParametersCacheTests
 {
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public async Task NoCacheBypassesTemplateReaders(bool async, bool removeUnused, bool derived)
+    {
+        SqlMapper.PurgeQueryCache();
+        using var connection = new FakeConnection();
+        async Task Execute(int id, bool noCache)
+        {
+            object template = new { Id = id };
+            DynamicParameters parameters = derived ? new ReimplementedParameters(template) : new DynamicParameters(template);
+            parameters.RemoveUnused = removeUnused;
+            var command = new CommandDefinition($"select @Id /* NoCache regression {id} */", parameters,
+                flags: noCache ? CommandFlags.NoCache : CommandFlags.None);
+            if (async) { using var reader = await connection.ExecuteReaderAsync(command); }
+            else { using var reader = connection.ExecuteReader(command); }
+            Assert.Equal(1, connection.LastParameterCount);
+            if (parameters is ReimplementedParameters custom) Assert.Equal(1, custom.Calls);
+        }
+        try
+        {
+            await Execute(0, false);
+            Assert.Equal(1, TemplateReaderCount);
+            // Keep the cached query delegate, clearing only template readers.
+            DynamicParameters.PurgeQueryCache();
+            for (int i = 0; i < 3; i++)
+            {
+                await Execute(i, true);
+                Assert.Equal(0, TemplateReaderCount);
+            }
+            await Execute(0, false);
+            Assert.Equal(1, TemplateReaderCount);
+        }
+        finally { SqlMapper.PurgeQueryCache(); }
+    }
+
+    private sealed class ReimplementedParameters(object template) : DynamicParameters(template), SqlMapper.IDynamicParameters
+    {
+        public int Calls;
+        void SqlMapper.IDynamicParameters.AddParameters(IDbCommand command, SqlMapper.Identity identity)
+        {
+            Calls++;
+            base.AddParameters(command, identity);
+        }
+    }
+
     // The retained template readers have no public count API.
     private static int TemplateReaderCount => CacheCount("paramReaderCache") + CacheCount("paramReaderCacheWithUnused");
 
@@ -50,7 +102,7 @@ public class DynamicParametersCacheTests
         try
         {
             for (int i = 0; i < 3; i++) await Execute(i);
-            Assert.True(TemplateReaderCount > 0);
+            Assert.Equal(noCache ? 0 : 3, TemplateReaderCount);
             SqlMapper.QueryCachePurged += handler;
             SqlMapper.PurgeQueryCache();
             Assert.Equal(0, TemplateReaderCount);
@@ -58,7 +110,7 @@ public class DynamicParametersCacheTests
             Assert.Equal(0, SqlMapper.GetCachedSQLCount());
 
             await Execute(0);
-            Assert.Equal(1, TemplateReaderCount);
+            Assert.Equal(noCache ? 0 : 1, TemplateReaderCount);
             SqlMapper.PurgeQueryCache();
             Assert.Equal(0, TemplateReaderCount);
         }
