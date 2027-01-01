@@ -29,6 +29,7 @@ public sealed class AsyncMultiMapCallbackTests : SqliteTypeTestBase
 
     [Theory] // #2179
     [InlineData(true)]
+    [InlineData(false)]
     public async Task MultiMapAsyncNotifiesCustomCallbacks(bool buffered)
     {
         using var connection = GetSQLiteConnection();
@@ -40,6 +41,7 @@ public sealed class AsyncMultiMapCallbackTests : SqliteTypeTestBase
 
     [Theory] // #2179
     [InlineData(true)]
+    [InlineData(false)]
     public async Task MultiMapTypeArrayAsyncNotifiesCustomCallbacks(bool buffered)
     {
         using var connection = GetSQLiteConnection();
