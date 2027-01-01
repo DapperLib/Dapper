@@ -13,7 +13,7 @@ namespace Dapper
     {
         internal static CommandDefinition ForCallback(object? parameters, CommandFlags flags)
         {
-            return new CommandDefinition(parameters is DynamicParameters ? parameters : null, flags);
+            return new CommandDefinition(parameters is SqlMapper.IParameterCallbacks ? parameters : null, flags);
         }
 
         internal void OnCompleted()
