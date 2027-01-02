@@ -230,10 +230,11 @@ namespace Dapper
                 {
                     // If someone makes a DynamicParameters with a template,
                     // then explicitly adds a parameter of a matching name,
-                    // it will already exist in 'parameters'.
-                    if (!parameters.ContainsKey(param.ParameterName))
+                    // it will already exist in 'parameters'. An entry that came from a
+                    // template belongs to the previous command, so that gets replaced.
+                    if (!parameters.TryGetValue(param.ParameterName, out ParamInfo? existing) || existing.CameFromTemplate)
                     {
-                        parameters.Add(param.ParameterName, new ParamInfo
+                        parameters[param.ParameterName] = new ParamInfo
                         {
                             AttachedParam = param,
                             CameFromTemplate = true,
@@ -242,7 +243,7 @@ namespace Dapper
                             ParameterDirection = param.Direction,
                             Size = param.Size,
                             Value = param.Value
-                        });
+                        };
                     }
                 }
             }
