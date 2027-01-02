@@ -395,6 +395,39 @@ int b = p.Get<int>("@b");
 int c = p.Get<int>("@c");
 ```
 
+### Inspect parameters without executing SQL
+
+Before binding, use `ParameterNames` to check whether you supplied an input. An omitted parameter lets a stored procedure use its default. An explicit null sends SQL `NULL`.
+
+```csharp
+var p = new DynamicParameters();
+p.Add("@UserId", 42, DbType.Int32);
+p.Add("Note", null, DbType.String, ParameterDirection.Input, size: 200);
+p.Add("Receipt", null, DbType.String, ParameterDirection.Output, size: 64);
+
+bool supplied = p.ParameterNames.Contains("Note"); // true
+string? note = p.Get<string?>("Note");            // null
+```
+
+Both `Note` and `Receipt` start out null. To check how the provider will send or receive them, bind the parameters to a fresh command. This example uses Microsoft.Data.SqlClient and leaves the connection closed.
+
+```csharp
+using var cnn = new Microsoft.Data.SqlClient.SqlConnection();
+using var cmd = cnn.CreateCommand();
+cmd.CommandText = "SaveUser";
+cmd.CommandType = CommandType.StoredProcedure;
+p.AddParameters(cmd);
+
+var receipt = cmd.Parameters["Receipt"];
+// receipt.Direction == ParameterDirection.Output
+// receipt.DbType == DbType.String
+// receipt.Size == 64
+```
+
+Binding can rewrite the command text, evaluate template properties, and attach provider parameters to `p`. Deferred template properties appear in `ParameterNames` only once Dapper adds them to the bag. For an independent check, build a fresh bag from the inputs. `new DynamicParameters(p)` can share entries with `p`.
+
+After execution, read the output with `p.Get<string>("Receipt")`. Providers can defer output values until the reader closes. Finish enumerating an unbuffered query or dispose the `GridReader` returned by `QueryMultiple` first.
+
 Ansi Strings and varchar
 ---------------------
 Dapper supports varchar params, if you are executing a where clause on a varchar column using a param be sure to pass it in this way:
